@@ -17,6 +17,50 @@ pub trait PathSource: Sync {
     fn index_tie_break(&self) -> bool {
         false
     }
+    /// Optional compact byte-presence masks, `MASK_WORDS` words per candidate,
+    /// laid out back to back. The matcher uses them to reject a candidate with
+    /// two register compares instead of a `memchr` per query byte.
+    ///
+    /// Implementations must return a slice of exactly
+    /// `len() * MASK_WORDS * size_of::<u64>()` bytes.
+    fn masks(&self) -> Option<&[u64]> {
+        None
+    }
+}
+
+/// Words of mask per candidate in [`PathSource::masks`].
+pub const MASK_WORDS: usize = 2;
+
+/// Reinterpret a byte range as `u64` words.
+///
+/// # Safety
+/// The caller must have validated that `bytes` is 8-byte aligned, lies inside
+/// the mapping it came from, and was written from `u64` values in native
+/// little-endian order. Every index/content section that calls this goes
+/// through `validate()` first, which checks alignment and bounds.
+pub(crate) unsafe fn u64_words(bytes: &[u8]) -> &[u64] {
+    debug_assert_eq!(
+        bytes.len() % 8,
+        0,
+        "u64 section must be a whole number of words"
+    );
+    debug_assert_eq!(
+        bytes.as_ptr() as usize % std::mem::align_of::<u64>(),
+        0,
+        "u64 section must be 8-byte aligned"
+    );
+    // SAFETY: caller guarantees alignment, bounds, and initialisation.
+    unsafe { std::slice::from_raw_parts(bytes.as_ptr() as *const u64, bytes.len() / 8) }
+}
+
+/// Reinterpret `u32` words as bytes.
+///
+/// # Safety
+/// The caller must ensure every word is initialised and written to the same
+/// buffer before the resulting slice is read.
+pub(crate) unsafe fn u32_bytes(values: &[u32]) -> &[u8] {
+    // SAFETY: caller guarantees every word is initialised.
+    unsafe { std::slice::from_raw_parts(values.as_ptr() as *const u8, values.len() * 4) }
 }
 
 /// A batch of paths stored as one concatenated byte buffer plus span
@@ -58,7 +102,7 @@ impl Paths {
     /// `(offset, len)` layout — but it packs one u32 per line instead of two,
     /// which cuts the matcher's hot-path span memory roughly in half on
     /// million-line stdin lists.
-    // FF_MARKER_20261011
+    //
     pub fn from_lines(data: Vec<u8>) -> Self {
         if data.is_empty() {
             return Self::default();
@@ -182,7 +226,16 @@ impl Paths {
     }
 
     /// Extend this Paths collection with another.
+    ///
+    /// # Panics
+    /// Panics in debug builds if `other` was built by [`Paths::from_lines`],
+    /// whose packed-end layout has no spans to copy. Internal callers always
+    /// pass push-built arenas.
     pub fn extend(&mut self, other: Paths) {
+        debug_assert!(
+            other.spans.is_empty() || other.ends.is_empty(),
+            "extend() requires a push-built arena"
+        );
         let base_offset = self.buf.len() as u32;
         self.buf.extend_from_slice(&other.buf);
         self.spans.reserve(other.spans.len());
@@ -280,6 +333,13 @@ impl PathSource for Source<'_> {
             Source::Paths(paths) => paths.index_tie_break(),
         }
     }
+
+    fn masks(&self) -> Option<&[u64]> {
+        match self {
+            Source::Index(source) => source.masks(),
+            Source::Paths(_) => None,
+        }
+    }
 }
 
 fn push_line_spans(spans: &mut Vec<(u32, u32)>, data: &[u8], start: usize, mut end: usize) {
@@ -327,6 +387,13 @@ impl PathSource for OwnedSource {
         match self {
             Self::Index(source) => source.index_tie_break(),
             Self::Paths(paths) => paths.index_tie_break(),
+        }
+    }
+
+    fn masks(&self) -> Option<&[u64]> {
+        match self {
+            Self::Index(source) => source.masks(),
+            Self::Paths(_) => None,
         }
     }
 }

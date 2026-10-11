@@ -88,7 +88,7 @@ def mcp_mode(root: str, queries: list[str]) -> None:
         {
             "protocolVersion": "2024-11-05",
             "capabilities": {},
-            "clientInfo": {"name": "ff-bench", "version": "0.1"},
+            "clientInfo": {"name": "fpt-bench", "version": "0.1"},
         },
     )
     print(f"fff-mcp initialize: {time.perf_counter() - started:.3f}s ({init['result'].get('serverInfo')})")

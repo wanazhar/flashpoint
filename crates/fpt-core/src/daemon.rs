@@ -1,5 +1,5 @@
 //! Daemon helpers: socket path, freshness probes, and the client-facing
-//! protocol shared with `ff --serve`.
+//! protocol shared with `fpt --serve`.
 
 use std::fs;
 use std::io::{self, Read, Write};

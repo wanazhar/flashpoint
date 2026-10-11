@@ -1,4 +1,4 @@
-//! Core engine for `ff`: filesystem walking, indexing, path matching, and
+//! Core engine for `fpt`: filesystem walking, indexing, path matching, and
 //! content search.
 
 pub mod content;
@@ -9,7 +9,8 @@ pub mod index;
 pub mod matcher;
 pub mod paths;
 pub mod session;
+pub mod sync;
 pub mod walk;
 
-/// Crate version, used for `ff --version` and the index header.
+/// Crate version, used for `fpt --version` and the index header.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

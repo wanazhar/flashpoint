@@ -2,8 +2,8 @@
 //! set, and backspace restores prior results in O(1).
 
 use crate::matcher::{
-    Ranked, rank_ids_with_boost, rank_parallel, rank_parallel_with_boost,
-    rank_top_k, rank_top_k_with_boost,
+    Ranked, rank_ids_with_boost, rank_parallel, rank_parallel_with_boost, rank_top_k,
+    rank_top_k_with_boost,
 };
 use crate::paths::PathSource;
 
@@ -41,10 +41,7 @@ impl<'a, S: PathSource> Session<'a, S> {
     }
 
     /// Attach a frecency-style boost; called once before queries run.
-    pub fn set_boost<F: Fn(usize) -> u32 + Send + Sync + 'static>(
-        &mut self,
-        boost: F,
-    ) {
+    pub fn set_boost<F: Fn(usize) -> u32 + Send + Sync + 'static>(&mut self, boost: F) {
         self.boost = Some(Box::new(boost));
     }
 
@@ -136,7 +133,11 @@ impl<'a, S: PathSource> Session<'a, S> {
             return self.results();
         }
 
-        if let Some(position) = self.history.iter().rposition(|(known, _, _)| known == query) {
+        if let Some(position) = self
+            .history
+            .iter()
+            .rposition(|(known, _, _)| known == query)
+        {
             self.history.truncate(position + 1);
             return self.results();
         }

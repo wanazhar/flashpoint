@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Benchmark ff against comparator tools. Raw hyperfine output and JSON land in
+# Benchmark fpt against comparator tools. Raw hyperfine output and JSON land in
 # bench/results/. This script never installs anything; missing tools are skipped.
 #
 # Races (see the plan for the full acceptance matrix):
@@ -28,7 +28,7 @@ want() {
         *) return 1 ;;
     esac
 }
-FF=${FF:-./target/release/ff}
+FF=${FF:-./target/release/fpt}
 case "$FF" in
     /*) ;;
     *) FF="$PWD/$FF" ;;
@@ -72,7 +72,7 @@ run_tree() {
         --export-json "$file" "$@" | tee -a "$LOG"
 }
 
-note "ff benchmark run $STAMP"
+note "fpt benchmark run $STAMP"
 note "machine: $(uname -srm), $(nproc) vCPU, warm cache"
 note "corpus: kernel=$(cat "$CORPUS/linux.commit" 2>/dev/null || echo n/a) paths=$(wc -l < "$PATHS" 2>/dev/null || echo n/a)"
 for t in rg fzf fd hyperfine; do
@@ -83,9 +83,9 @@ for t in rg fzf fd hyperfine; do
     fi
 done
 if ff_ready; then
-    note "tool: ff $("$FF" --version)"
+    note "tool: fpt $("$FF" --version)"
 else
-    note "tool: ff not functional yet (skipped)"
+    note "tool: fpt not functional yet (skipped)"
 fi
 
 # --------------------------------------------------------------- R1: filter
@@ -95,7 +95,7 @@ if want r1 && [ -f "$PATHS" ]; then
             run "R1-fzf-$q" "fzf --filter '$q' < $PATHS"
         fi
         if ff_ready; then
-            run "R1-ff-$q" "$FF --filter '$q' < $PATHS"
+            run "R1-fpt-$q" "$FF --filter '$q' < $PATHS"
         fi
     done
 fi
@@ -110,7 +110,7 @@ if want r3 && [ -d "$KERNEL" ]; then
     fi
     run "R3-find" "find $KERNEL -type f -not -path '*/.git/*' > /dev/null"
     if ff_ready; then
-        run "R3-ff-list" "$FF --list $KERNEL > /dev/null"
+        run "R3-fpt-list" "$FF --list $KERNEL > /dev/null"
     fi
 fi
 
@@ -126,8 +126,8 @@ if want r1t && [ -d "$TREE" ] && ff_ready; then
         touch "$TREE/.index-built"
     fi
     for q in ${QUERIES:-"ini" "src/main" "kernel"}; do
-        run_tree "R1T-ff-$q" "cd $TREE && $FF '$q' > /dev/null"
-        run_tree "R1T-ff-walk-$q" "cd $TREE && $FF --no-index '$q' > /dev/null"
+        run_tree "R1T-fpt-$q" "cd $TREE && $FF '$q' > /dev/null"
+        run_tree "R1T-fpt-walk-$q" "cd $TREE && $FF --no-index '$q' > /dev/null"
         if have rg && have fzf; then
             run_tree "R1T-pipe-$q" "rg --files $TREE | fzf --filter '$q' > /dev/null"
         fi
@@ -148,7 +148,7 @@ if want r4 && [ -d "$KERNEL" ] && have rg; then
     for q in ${CONTENT_QUERIES:-"get_random_u32"}; do
         run "R4-rg-$q" "rg --no-messages -S -n '$q' $KERNEL > /dev/null || true"
         if ff_grep_ready; then
-            run "R4-ff-$q" "cd $KERNEL && $FF --grep '$q' > /dev/null"
+            run "R4-fpt-$q" "cd $KERNEL && $FF --grep '$q' > /dev/null"
         fi
     done
 fi

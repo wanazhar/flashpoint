@@ -15,9 +15,9 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph, Wrap};
 
-use ff_core::index::Index;
-use ff_core::paths::{OwnedSource, PathSource};
-use ff_core::session::Session;
+use fpt_core::index::Index;
+use fpt_core::paths::{OwnedSource, PathSource};
+use fpt_core::session::Session;
 
 /// Enough headroom for scrolling without retaining hundreds of thousands of hits.
 const RESULT_LIMIT: usize = 512;
@@ -32,7 +32,7 @@ pub fn run_tui(_seed_index: Option<Index>, no_index: bool) -> Result<(), String>
     };
     let stale = match &source {
         OwnedSource::Index(index) => {
-            ff_core::daemon::index_looks_stale(index.root(), index.built_at())
+            fpt_core::daemon::index_looks_stale(index.root(), index.built_at())
         }
         OwnedSource::Paths(_) => false,
     };
@@ -49,7 +49,7 @@ pub fn run_tui(_seed_index: Option<Index>, no_index: bool) -> Result<(), String>
     let mut session = Session::with_limit(source.as_ref(), RESULT_LIMIT);
     // Boost previously-selected files: load the frecency map once, then look
     // each candidate up lazily inside the ranking closure.
-    let frecency = std::sync::Arc::new(ff_core::frecency::FrecencyStore::load_for(&cwd));
+    let frecency = std::sync::Arc::new(fpt_core::frecency::FrecencyStore::load_for(&cwd));
     let boost_table = Arc::clone(&frecency);
     let boost_source = Arc::clone(&source);
     session.set_boost(move |index| {
@@ -166,7 +166,7 @@ pub fn run_tui(_seed_index: Option<Index>, no_index: bool) -> Result<(), String>
     result?;
     if let Some(path) = chosen {
         // Record the selection so the next session ranks this file higher.
-        ff_core::frecency::record(&cwd, &path);
+        fpt_core::frecency::record(&cwd, &path);
         let mut out = io::stdout().lock();
         out.write_all(&path).map_err(|e| e.to_string())?;
         out.write_all(b"\n").map_err(|e| e.to_string())?;
@@ -176,15 +176,15 @@ pub fn run_tui(_seed_index: Option<Index>, no_index: bool) -> Result<(), String>
 
 fn load_source(cwd: &Path, no_index: bool) -> Result<OwnedSource, String> {
     if !no_index {
-        if let Ok(idx_path) = ff_core::index::index_path_for(cwd) {
+        if let Ok(idx_path) = fpt_core::index::index_path_for(cwd) {
             if let Ok(idx) = Index::open(&idx_path, cwd) {
                 return Ok(OwnedSource::from_index(idx));
             }
         }
     }
-    Ok(OwnedSource::from_paths(ff_core::walk::collect_files_relative(
-        cwd,
-    )))
+    Ok(OwnedSource::from_paths(
+        fpt_core::walk::collect_files_relative(cwd),
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -221,9 +221,9 @@ fn draw(
                 .split(f.area());
 
             let title = if stale {
-                "ff  [index may be stale — run ff --refresh]"
+                "fpt  [index may be stale — run fpt --refresh]"
             } else {
-                "ff  (Enter select · Esc quit · ↑↓ move · Ctrl-p preview)"
+                "fpt  (Enter select · Esc quit · ↑↓ move · Ctrl-p preview)"
             };
             let query_line = format!("> {input}");
             let p = Paragraph::new(query_line)
@@ -264,18 +264,14 @@ fn draw(
                     ListItem::new(Line::from(Span::styled(pstr.to_string(), style)))
                 })
                 .collect();
-            let list = List::new(items).block(Block::default().borders(Borders::ALL).title("files"));
+            let list =
+                List::new(items).block(Block::default().borders(Borders::ALL).title("files"));
             f.render_widget(list, body[0]);
 
             if show_preview {
                 let preview_title = preview_path
                     .as_ref()
-                    .map(|p| {
-                        p.strip_prefix(root)
-                            .unwrap_or(p)
-                            .display()
-                            .to_string()
-                    })
+                    .map(|p| p.strip_prefix(root).unwrap_or(p).display().to_string())
                     .unwrap_or_else(|| "(no selection)".into());
                 let preview = Paragraph::new(preview_text.clone())
                     .wrap(Wrap { trim: false })
@@ -317,8 +313,8 @@ fn read_preview(path: &Path) -> String {
 }
 
 fn trace_keystroke(started: Instant) {
-    if std::env::var_os("FF_TIMING").is_some() {
-        eprintln!("ff tui: keystroke→rank: {:.1?}", started.elapsed());
+    if std::env::var_os("FPT_TIMING").is_some() {
+        eprintln!("fpt tui: keystroke→rank: {:.1?}", started.elapsed());
     }
 }
 

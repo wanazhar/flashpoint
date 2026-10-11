@@ -1,7 +1,7 @@
 //! Frecency tracking (frequency + recency) for boosting relevant files.
 //!
-//! Stores access history per root under `$XDG_CACHE_HOME/ff/<hash>/frecency.bin`
-//! (or `<root>/.ff/frecency.bin`). Files selected by the user or accessed by tools
+//! Stores access history per root under `$XDG_CACHE_HOME/fpt/<hash>/frecency.bin`
+//! (or `<root>/.fpt/frecency.bin`). Files selected by the user or accessed by tools
 //! receive a decaying score boost on subsequent searches.
 
 use std::collections::HashMap;

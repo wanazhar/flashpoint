@@ -13,7 +13,7 @@ import sys
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
 
-CONTENT = b"ff bench fixture\n"
+CONTENT = b"fpt bench fixture\n"
 
 
 def shard(lines: list[str], target: str) -> int:

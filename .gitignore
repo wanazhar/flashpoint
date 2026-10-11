@@ -2,6 +2,6 @@
 /bench/corpus/
 /bench/tools/venv/
 /bench/tools/fff-mcp
-.ff.sock
+.fpt.sock
 .cargo/config.toml
 .commandcode/

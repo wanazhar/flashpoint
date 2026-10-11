@@ -1,0 +1,28 @@
+[package]
+name = "fpt-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Core walk/index/match/grep engine for flashpoint"
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "fpt_core"
+path = "src/lib.rs"
+
+[dependencies]
+aho-corasick.workspace = true
+bstr.workspace = true
+globset.workspace = true
+ignore.workspace = true
+memchr.workspace = true
+memmap2.workspace = true
+nucleo-matcher.workspace = true
+rayon.workspace = true
+regex-automata.workspace = true
+regex-syntax.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

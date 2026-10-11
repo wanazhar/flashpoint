@@ -1,31 +1,31 @@
-.TH FF 1 "October 2026" "ff 0.1.0" "User Commands"
+.TH FF 1 "October 2026" "fpt 0.1.0" "User Commands"
 .SH NAME
-ff \- indexed fuzzy file finder and content search
+fpt \- indexed fuzzy file finder and content search
 .SH SYNOPSIS
-.B ff
+.B fpt
 [\fIOPTIONS\fR] [\fIPATTERN\fR]
 .br
-.B ff --filter
+.B fpt --filter
 \fIPATTERN\fR
 .br
-.B ff --list
+.B fpt --list
 [\fIROOT\fR]
 .br
-.B ff --grep
+.B fpt --grep
 \fIPATTERN\fR
 .br
-.B ff --fuzzy-grep
+.B fpt --fuzzy-grep
 \fIPATTERN\fR
 .br
-.B ff --index
+.B fpt --index
 [\fIROOT\fR]
 .br
-.B ff --refresh
+.B fpt --refresh
 [\fIROOT\fR]
 .br
-.B ff --serve
+.B fpt --serve
 .br
-.B ff --completions
+.B fpt --completions
 \fISHELL\fR
 .SH DESCRIPTION
 \fBff\fR is a CLI-first search tool that beats \fBfd\fR / \fBfzf\fR pipelines on fresh-process path search, and beats \fBripgrep\fR on repeated content search, via a persistent memory-mapped index.
@@ -40,7 +40,7 @@ Read the candidate list from stdin (with \fB--filter\fR).
 Ignore any existing index or daemon.
 .TP
 \fB--index-local\fR
-Store indexes in <root>/.ff/ instead of XDG cache.
+Store indexes in <root>/.fpt/ instead of XDG cache.
 .TP
 \fB--git-status\fR
 Show git status suffixes (M=modified, S=staged, ?=untracked).
@@ -87,17 +87,17 @@ Print shell completions (bash|zsh|fish).
 When set to \fB1\fR, print phase timings on stderr.
 .TP
 \fBFF_INDEX_LOCAL\fR
-When set to any non-\fB0\fR value, store indexes in <root>/.ff/ instead of XDG cache.
+When set to any non-\fB0\fR value, store indexes in <root>/.fpt/ instead of XDG cache.
 .SH FILES
 .TP
-\fI$XDG_CACHE_HOME/ff/<hash-of-root>/\fR
+\fI$XDG_CACHE_HOME/fpt/<hash-of-root>/\fR
 Default location for index files.
 .TP
-\fI<root>/.ff/\fR
+\fI<root>/.fpt/\fR
 Alternative index location when \fB--index-local\fR is set.
 .TP
-\fI~/.local/share/systemd/user/ffd.service\fR
-Systemd user unit for the daemon (install from contrib/ffd.service).
+\fI~/.local/share/systemd/user/fptd.service\fR
+Systemd user unit for the daemon (install from contrib/fptd.service).
 .SH EXAMPLES
 .TP
 \fBff Cargo.toml\fR

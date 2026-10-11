@@ -1,5 +1,5 @@
 [Unit]
-Description=ff index daemon (per-directory; start from a project root)
+Description=fpt index daemon (per-directory; start from a project root)
 Documentation=https://github.com/local/flashpoint
 # Enable linger so the user unit survives logout:
 #   loginctl enable-linger $USER
@@ -10,11 +10,11 @@ Documentation=https://github.com/local/flashpoint
 Type=simple
 # WorkingDirectory must be the tree you want indexed.
 WorkingDirectory=%h
-ExecStart=%h/.local/bin/ff --serve
+ExecStart=%h/.local/bin/fpt --serve
 Restart=on-failure
 RestartSec=2
 
-# Soften inotify pressure; overflow triggers a full rescan inside ff.
+# Soften inotify pressure; overflow triggers a full rescan inside fpt.
 LimitNOFILE=65536
 
 [Install]

@@ -1,4 +1,4 @@
-//! `ff --serve`: keep the path index resident, answer queries over a Unix
+//! `fpt --serve`: keep the path index resident, answer queries over a Unix
 //! socket, and rebuild when the recursive watcher reports changes.
 
 use std::io::{Read, Write};
@@ -9,9 +9,9 @@ use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ff_core::index::Index;
-use ff_core::matcher::{rank_parallel, rank_top_k};
-use ff_core::paths::PathSource;
+use fpt_core::index::Index;
+use fpt_core::matcher::{rank_parallel, rank_top_k};
+use fpt_core::paths::PathSource;
 
 pub struct Daemon {
     root: PathBuf,
@@ -36,7 +36,7 @@ impl Daemon {
         let listener = UnixListener::bind(socket).map_err(|e| e.to_string())?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         eprintln!(
-            "ff: daemon listening on {} ({} files)",
+            "fpt: daemon listening on {} ({} files)",
             socket.display(),
             self.index.read().map_err(|e| e.to_string())?.len()
         );
@@ -58,7 +58,7 @@ impl Daemon {
                     thread::sleep(Duration::from_millis(50));
                 }
                 Err(err) => {
-                    eprintln!("ff: daemon accept error: {err}");
+                    eprintln!("fpt: daemon accept error: {err}");
                     break;
                 }
             }
@@ -78,12 +78,12 @@ impl Daemon {
             let mut watcher = match recommended_watcher(tx) {
                 Ok(w) => w,
                 Err(err) => {
-                    eprintln!("ff: watcher unavailable ({err}); daemon will serve a static index");
+                    eprintln!("fpt: watcher unavailable ({err}); daemon will serve a static index");
                     return;
                 }
             };
             if let Err(err) = watcher.watch(&root, RecursiveMode::Recursive) {
-                eprintln!("ff: watch {} failed: {err}", root.display());
+                eprintln!("fpt: watch {} failed: {err}", root.display());
                 return;
             }
 
@@ -102,7 +102,7 @@ impl Daemon {
                     }
                     Ok(Err(err)) => {
                         // Overflow / errors → force rebuild.
-                        eprintln!("ff: watcher error (scheduling rebuild): {err}");
+                        eprintln!("fpt: watcher error (scheduling rebuild): {err}");
                         dirty.store(true, Ordering::Relaxed);
                     }
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -141,9 +141,9 @@ impl Daemon {
                             *slot = Arc::new(new_index);
                         }
                         last_rebuild = Instant::now();
-                        eprintln!("ff: index rebuilt ({n} files)");
+                        eprintln!("fpt: index rebuilt ({n} files)");
                     }
-                    Err(err) => eprintln!("ff: rebuild failed: {err}"),
+                    Err(err) => eprintln!("fpt: rebuild failed: {err}"),
                 }
             }
         });
@@ -151,8 +151,8 @@ impl Daemon {
 }
 
 fn rebuild_index(root: &Path) -> Result<Index, String> {
-    let dest = ff_core::index::index_path_for(root).map_err(|e| e.to_string())?;
-    ff_core::index::build(root, &dest).map_err(|e| e.to_string())?;
+    let dest = fpt_core::index::index_path_for(root).map_err(|e| e.to_string())?;
+    fpt_core::index::build(root, &dest).map_err(|e| e.to_string())?;
     Index::open(&dest, root).map_err(|e| e.to_string())
 }
 
@@ -173,9 +173,9 @@ fn handle_client(
             let query = lines.next().unwrap_or("");
             // limit 0 = return every match (non-interactive CLI); otherwise top-K.
             let limit: usize = lines.next().unwrap_or("0").parse().unwrap_or(0);
-            let guard = index.read().map_err(|_| {
-                std::io::Error::other("index lock poisoned")
-            })?;
+            let guard = index
+                .read()
+                .map_err(|_| std::io::Error::other("index lock poisoned"))?;
             let ranked = if limit == 0 {
                 rank_parallel(guard.as_ref(), query)
             } else {
@@ -190,9 +190,9 @@ fn handle_client(
             writer.flush()?;
         }
         "INFO" => {
-            let guard = index.read().map_err(|_| {
-                std::io::Error::other("index lock poisoned")
-            })?;
+            let guard = index
+                .read()
+                .map_err(|_| std::io::Error::other("index lock poisoned"))?;
             writeln!(
                 stream,
                 "root={}\nfiles={}\nbuilt_at={}\n.",
@@ -213,11 +213,11 @@ fn handle_client(
 }
 
 pub fn ensure_index(root: &Path) -> Result<Index, String> {
-    let dest = ff_core::index::index_path_for(root).map_err(|e| e.to_string())?;
+    let dest = fpt_core::index::index_path_for(root).map_err(|e| e.to_string())?;
     if let Ok(index) = Index::open(&dest, root) {
         return Ok(index);
     }
-    eprintln!("ff: building index for {} …", root.display());
-    ff_core::index::build(root, &dest).map_err(|e| e.to_string())?;
+    eprintln!("fpt: building index for {} …", root.display());
+    fpt_core::index::build(root, &dest).map_err(|e| e.to_string())?;
     Index::open(&dest, root).map_err(|e| e.to_string())
 }
