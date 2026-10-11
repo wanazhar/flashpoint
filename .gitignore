@@ -1,0 +1,7 @@
+/target
+/bench/corpus/
+/bench/tools/venv/
+/bench/tools/fff-mcp
+.ff.sock
+.cargo/config.toml
+.commandcode/

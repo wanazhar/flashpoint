@@ -1,0 +1,21 @@
+[Unit]
+Description=ff index daemon (per-directory; start from a project root)
+Documentation=https://github.com/local/flashpoint
+# Enable linger so the user unit survives logout:
+#   loginctl enable-linger $USER
+# Raise watches if needed:
+#   sysctl -w fs.inotify.max_user_watches=524288
+
+[Service]
+Type=simple
+# WorkingDirectory must be the tree you want indexed.
+WorkingDirectory=%h
+ExecStart=%h/.local/bin/ff --serve
+Restart=on-failure
+RestartSec=2
+
+# Soften inotify pressure; overflow triggers a full rescan inside ff.
+LimitNOFILE=65536
+
+[Install]
+WantedBy=default.target

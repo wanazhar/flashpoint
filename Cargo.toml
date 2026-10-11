@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+members = ["crates/ff-core", "crates/ff-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+description = "Indexed fuzzy file finder and content search"
+
+[workspace.dependencies]
+lexopt = "0.3"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1

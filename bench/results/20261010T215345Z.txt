@@ -1,0 +1,39 @@
+ff benchmark run 20261010T215345Z
+machine: Linux 6.17.0-1018-oracle aarch64, 2 vCPU, warm cache
+corpus: kernel=adc218676eef25575469234709c2d87185ca223a paths=1000000
+tool: rg ripgrep 15.2.0
+tool: fzf 0.74.4 (Homebrew)
+tool: fd fd 10.5.0
+tool: hyperfine hyperfine 2.0.0
+tool: ff ff 0.1.0
+content index for bench/corpus/linux already built
+
+===== R4-rg-get_random_u32 =====
+Benchmark 1: rg --no-messages -S -n 'get_random_u32' bench/corpus/linux > /dev/null (6 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    2.880 s   ±   1.276 s      1.676 s   …   4.973 s
+  Memory         7.5 MiB ±     0.2 MiB      7.3 MiB …     7.7 MiB
+ 
+
+===== R4-ff-get_random_u32 =====
+Benchmark 1: cd bench/corpus/linux && /home/ubuntu/work/flashpoint/./target/release/ff --grep 'get_random_u32' > /dev/null (9 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    324.9 ms  ±    67.0 ms     240.2 ms  …   460.6 ms
+  Memory        29.9 MiB ±     0.4 MiB     29.0 MiB …    30.3 MiB
+ 
+
+===== R4-rg-EXPORT_SYMBOL_GPL =====
+Benchmark 1: rg --no-messages -S -n 'EXPORT_SYMBOL_GPL' bench/corpus/linux > /dev/null (6 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    2.443 s   ±   0.283 s      2.052 s   …   2.851 s
+  Memory         7.6 MiB ±     0.1 MiB      7.5 MiB …     7.8 MiB
+ 
+
+===== R4-ff-EXPORT_SYMBOL_GPL =====
+Benchmark 1: cd bench/corpus/linux && /home/ubuntu/work/flashpoint/./target/release/ff --grep 'EXPORT_SYMBOL_GPL' > /dev/null (6 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    1.809 s   ±   0.167 s      1.538 s   …   2.024 s
+  Memory        39.2 MiB ±     1.0 MiB     38.0 MiB …    40.4 MiB
+ 
+
+===== R4-rg-qwertyuiop_zzz =====

@@ -1,0 +1,53 @@
+ff benchmark run 20261010T220920Z
+machine: Linux 6.17.0-1018-oracle aarch64, 2 vCPU, warm cache
+corpus: kernel=adc218676eef25575469234709c2d87185ca223a paths=1000000
+tool: rg ripgrep 15.2.0
+tool: fzf 0.74.4 (Homebrew)
+tool: fd fd 10.5.0
+tool: hyperfine hyperfine 2.0.0
+tool: ff ff 0.1.0
+content index for bench/corpus/linux already built
+
+===== R4-rg-get_random_u32 =====
+Benchmark 1: rg --no-messages -S -n 'get_random_u32' bench/corpus/linux > /dev/null || true (6 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    1.121 s   ±   0.292 s      0.854 s   …   1.448 s
+  Memory         7.6 MiB ±     0.1 MiB      7.3 MiB …     7.7 MiB
+ 
+
+===== R4-ff-get_random_u32 =====
+Benchmark 1: cd bench/corpus/linux && /home/ubuntu/work/flashpoint/./target/release/ff --grep 'get_random_u32' > /dev/null (27 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    107.7 ms  ±     4.3 ms     101.0 ms  …   117.1 ms
+  Memory        43.3 MiB ±     1.3 MiB     38.9 MiB …    43.7 MiB
+ 
+
+===== R4-rg-EXPORT_SYMBOL_GPL =====
+Benchmark 1: rg --no-messages -S -n 'EXPORT_SYMBOL_GPL' bench/corpus/linux > /dev/null || true (6 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    687.1 ms  ±    20.1 ms     671.6 ms  …   726.6 ms
+  Memory         7.4 MiB ±     0.2 MiB      7.2 MiB …     7.8 MiB
+ 
+
+===== R4-ff-EXPORT_SYMBOL_GPL =====
+Benchmark 1: cd bench/corpus/linux && /home/ubuntu/work/flashpoint/./target/release/ff --grep 'EXPORT_SYMBOL_GPL' > /dev/null (22 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    176.5 ms  ±    42.1 ms     121.7 ms  …   285.4 ms
+  Memory        32.8 MiB ±     0.9 MiB     31.6 MiB …    35.6 MiB
+ 
+
+===== R4-rg-qwertyuiop_zzz =====
+Benchmark 1: rg --no-messages -S -n 'qwertyuiop_zzz' bench/corpus/linux > /dev/null || true (6 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    879.5 ms  ±    25.1 ms     842.9 ms  …   911.5 ms
+  Memory         7.5 MiB ±     0.1 MiB      7.4 MiB …     7.6 MiB
+ 
+
+===== R4-ff-qwertyuiop_zzz =====
+Benchmark 1: cd bench/corpus/linux && /home/ubuntu/work/flashpoint/./target/release/ff --grep 'qwertyuiop_zzz' > /dev/null (60 runs)
+                mean     ±       σ          min     …     max
+  Wall Time     52.5 ms  ±     7.3 ms      45.6 ms  …    80.5 ms
+  Memory        41.0 MiB ±     1.6 MiB     36.4 MiB …    42.0 MiB
+ 
+
+done: 20261010T220920Z

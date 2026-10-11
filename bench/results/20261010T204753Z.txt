@@ -1,0 +1,59 @@
+ff benchmark run 20261010T204753Z
+machine: Linux 6.17.0-1018-oracle aarch64, 2 vCPU, warm cache
+corpus: kernel=adc218676eef25575469234709c2d87185ca223a paths=1000000
+tool: rg ripgrep 15.2.0
+tool: fzf 0.74.4 (Homebrew)
+tool: fd fd 10.5.0
+tool: hyperfine hyperfine 2.0.0
+tool: ff not functional yet (skipped)
+
+===== R1-fzf-ini =====
+Benchmark 1: fzf --filter 'ini' < bench/corpus/paths-1m.txt (10 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    701.8 ms  ±   129.6 ms     572.8 ms  …   956.9 ms
+  Memory       167.3 MiB ±     9.1 MiB    154.3 MiB …   182.9 MiB
+ 
+
+===== R1-fzf-src/main =====
+Benchmark 1: fzf --filter 'src/main' < bench/corpus/paths-1m.txt (13 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    255.4 ms  ±    56.9 ms     212.2 ms  …   369.8 ms
+  Memory       106.8 MiB ±     0.1 MiB    106.6 MiB …   106.9 MiB
+ 
+
+===== R1-fzf-kernel =====
+Benchmark 1: fzf --filter 'kernel' < bench/corpus/paths-1m.txt (10 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    415.3 ms  ±    83.2 ms     335.1 ms  …   573.9 ms
+  Memory       129.8 MiB ±     3.3 MiB    123.7 MiB …   132.9 MiB
+ 
+
+===== R3-rg-files =====
+Benchmark 1: rg --files bench/corpus/linux > /dev/null (11 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    237.6 ms  ±    16.9 ms     222.8 ms  …   278.4 ms
+  Memory         7.3 MiB ±     0.1 MiB      7.2 MiB …     7.5 MiB
+ 
+
+===== R3-fd =====
+Benchmark 1: fd --type f . bench/corpus/linux > /dev/null (15 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    193.9 ms  ±    40.4 ms     161.9 ms  …   310.9 ms
+  Memory         6.5 MiB ±     0.1 MiB      6.2 MiB …     6.8 MiB
+ 
+
+===== R3-find =====
+Benchmark 1: find bench/corpus/linux -type f -not -path '*/.git/*' > /dev/null (20 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    145.2 ms  ±     1.1 ms     143.6 ms  …   147.2 ms
+  Memory         2.7 MiB ±     0.0 MiB      2.7 MiB …     2.7 MiB
+ 
+
+===== R4-rg-get_random_u32 =====
+Benchmark 1: rg --no-messages -l 'get_random_u32' bench/corpus/linux > /dev/null (10 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    608.2 ms  ±    41.7 ms     585.6 ms  …   724.7 ms
+  Memory         7.5 MiB ±     0.1 MiB      7.3 MiB …     7.6 MiB
+ 
+
+done: 20261010T204753Z

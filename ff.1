@@ -1,0 +1,120 @@
+.TH FF 1 "October 2026" "ff 0.1.0" "User Commands"
+.SH NAME
+ff \- indexed fuzzy file finder and content search
+.SH SYNOPSIS
+.B ff
+[\fIOPTIONS\fR] [\fIPATTERN\fR]
+.br
+.B ff --filter
+\fIPATTERN\fR
+.br
+.B ff --list
+[\fIROOT\fR]
+.br
+.B ff --grep
+\fIPATTERN\fR
+.br
+.B ff --fuzzy-grep
+\fIPATTERN\fR
+.br
+.B ff --index
+[\fIROOT\fR]
+.br
+.B ff --refresh
+[\fIROOT\fR]
+.br
+.B ff --serve
+.br
+.B ff --completions
+\fISHELL\fR
+.SH DESCRIPTION
+\fBff\fR is a CLI-first search tool that beats \fBfd\fR / \fBfzf\fR pipelines on fresh-process path search, and beats \fBripgrep\fR on repeated content search, via a persistent memory-mapped index.
+.PP
+In interactive mode (no arguments on a tty), \fBff\fR launches a TUI where you can type to filter results and press Enter to print the selected path.
+.SH OPTIONS
+.TP
+\fB--stdin\fR
+Read the candidate list from stdin (with \fB--filter\fR).
+.TP
+\fB--no-index\fR
+Ignore any existing index or daemon.
+.TP
+\fB--index-local\fR
+Store indexes in <root>/.ff/ instead of XDG cache.
+.TP
+\fB--git-status\fR
+Show git status suffixes (M=modified, S=staged, ?=untracked).
+.TP
+\fB-h, --help\fR
+Print help.
+.TP
+\fB-V, --version\fR
+Print version.
+.SH MODES
+.TP
+\fBff\fR (interactive TUI)
+Type to filter, Enter to print selected path.
+.TP
+\fBff PATTERN\fR
+Print ranked matches (uses the index when present).
+.TP
+\fBff --filter PATTERN\fR
+Like \fBff PATTERN\fR, but reads candidates from stdin (fzf-compatible non-interactive mode).
+.TP
+\fBff --list [ROOT]\fR
+Print every searchable file path under ROOT (compatible with \fBrg --files\fR).
+.TP
+\fBff --grep PATTERN\fR
+Search file contents (uses the content index when present).
+.TP
+\fBff --fuzzy-grep PATTERN\fR
+Fuzzy content search (time-budgeted, nucleo-scored lines).
+.TP
+\fBff --index [ROOT]\fR
+Build or refresh the index for ROOT (default: cwd).
+.TP
+\fBff --refresh [ROOT]\fR
+Rebuild the index for ROOT.
+.TP
+\fBff --serve\fR
+Run the background index daemon (watches + Unix socket).
+.TP
+\fBff --completions SHELL\fR
+Print shell completions (bash|zsh|fish).
+.SH ENVIRONMENT
+.TP
+\fBFF_TIMING\fR
+When set to \fB1\fR, print phase timings on stderr.
+.TP
+\fBFF_INDEX_LOCAL\fR
+When set to any non-\fB0\fR value, store indexes in <root>/.ff/ instead of XDG cache.
+.SH FILES
+.TP
+\fI$XDG_CACHE_HOME/ff/<hash-of-root>/\fR
+Default location for index files.
+.TP
+\fI<root>/.ff/\fR
+Alternative index location when \fB--index-local\fR is set.
+.TP
+\fI~/.local/share/systemd/user/ffd.service\fR
+Systemd user unit for the daemon (install from contrib/ffd.service).
+.SH EXAMPLES
+.TP
+\fBff Cargo.toml\fR
+Search for files matching "Cargo.toml" in the current directory.
+.TP
+\fBff --git-status .rs\fR
+Search for Rust files with git status annotations.
+.TP
+\fBff --grep memmap\fR
+Search file contents for "memmap".
+.TP
+\fBff --index\fR
+Build an index for the current directory.
+.TP
+\fBff --serve &\fR
+Start the background daemon for the current directory.
+.SH BUGS
+Report bugs at https://github.com/local/flashpoint
+.SH SEE ALSO
+\fBfd\fR(1), \fBfzf\fR(1), \fBripgrep\fR(1), \fBgit\fR(1)

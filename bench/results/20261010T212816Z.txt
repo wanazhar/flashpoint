@@ -1,0 +1,153 @@
+ff benchmark run 20261010T212816Z
+machine: Linux 6.17.0-1018-oracle aarch64, 2 vCPU, warm cache
+corpus: kernel=adc218676eef25575469234709c2d87185ca223a paths=1000000
+tool: rg ripgrep 15.2.0
+tool: fzf 0.74.4 (Homebrew)
+tool: fd fd 10.5.0
+tool: hyperfine hyperfine 2.0.0
+tool: ff ff 0.1.0
+
+===== R1-fzf-ini =====
+Benchmark 1: fzf --filter 'ini' < bench/corpus/paths-1m.txt (10 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    720.7 ms  ±   163.7 ms     590.7 ms  …  1120.1 ms
+  Memory       174.4 MiB ±     9.5 MiB    160.7 MiB …   185.9 MiB
+ 
+
+===== R1-ff-ini =====
+Benchmark 1: /home/ubuntu/work/flashpoint/./target/release/ff --filter 'ini' < bench/corpus/paths-1m.txt (15 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    192.8 ms  ±    12.9 ms     177.7 ms  …   222.1 ms
+  Memory        53.4 MiB ±     0.1 MiB     53.3 MiB …    53.5 MiB
+ 
+
+===== R1-fzf-src/main =====
+Benchmark 1: fzf --filter 'src/main' < bench/corpus/paths-1m.txt (12 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    444.6 ms  ±   163.1 ms     220.8 ms  …   707.5 ms
+  Memory       106.8 MiB ±     0.1 MiB    106.7 MiB …   106.9 MiB
+ 
+
+===== R1-ff-src/main =====
+Benchmark 1: /home/ubuntu/work/flashpoint/./target/release/ff --filter 'src/main' < bench/corpus/paths-1m.txt (22 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    204.2 ms  ±    64.0 ms     130.8 ms  …   334.9 ms
+  Memory        50.7 MiB ±     0.1 MiB     50.5 MiB …    50.7 MiB
+ 
+
+===== R1-fzf-kernel =====
+Benchmark 1: fzf --filter 'kernel' < bench/corpus/paths-1m.txt (10 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    880.9 ms  ±    86.2 ms     767.8 ms  …  1007.6 ms
+  Memory       130.5 MiB ±     4.0 MiB    121.7 MiB …   133.1 MiB
+ 
+
+===== R1-ff-kernel =====
+Benchmark 1: /home/ubuntu/work/flashpoint/./target/release/ff --filter 'kernel' < bench/corpus/paths-1m.txt (15 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    233.4 ms  ±    41.1 ms     181.4 ms  …   290.0 ms
+  Memory        52.0 MiB ±     0.1 MiB     51.9 MiB …    52.3 MiB
+ 
+
+===== R3-rg-files =====
+Benchmark 1: rg --files bench/corpus/linux > /dev/null (10 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    456.5 ms  ±    48.2 ms     370.4 ms  …   558.1 ms
+  Memory         7.4 MiB ±     0.1 MiB      7.2 MiB …     7.5 MiB
+ 
+
+===== R3-fd =====
+Benchmark 1: fd --type f . bench/corpus/linux > /dev/null (10 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    378.1 ms  ±    72.3 ms     286.9 ms  …   523.4 ms
+  Memory         6.6 MiB ±     0.1 MiB      6.4 MiB …     6.8 MiB
+ 
+
+===== R3-find =====
+Benchmark 1: find bench/corpus/linux -type f -not -path '*/.git/*' > /dev/null (14 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    254.0 ms  ±    44.1 ms     198.3 ms  …   324.6 ms
+  Memory         2.7 MiB ±     0.0 MiB      2.7 MiB …     2.7 MiB
+ 
+
+===== R3-ff-list =====
+Benchmark 1: /home/ubuntu/work/flashpoint/./target/release/ff --list bench/corpus/linux > /dev/null (10 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    468.7 ms  ±    31.1 ms     410.4 ms  …   524.9 ms
+  Memory         8.9 MiB ±     0.1 MiB      8.8 MiB …     9.0 MiB
+ 
+
+indexing bench/corpus/tree-1m (one-time)
+ff: indexed 999560 files, 39.2 MiB of paths, in 36.68s -> /home/ubuntu/.cache/ff/30784b7422c12b28/index.bin
+
+===== R1T-ff-ini =====
+Benchmark 1: cd bench/corpus/tree-1m && /home/ubuntu/work/flashpoint/./target/release/ff 'ini' > /dev/null (11 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    280.7 ms  ±    59.9 ms     211.0 ms  …   369.3 ms
+  Memory        52.5 MiB ±     0.1 MiB     52.2 MiB …    52.6 MiB
+ 
+
+===== R1T-ff-walk-ini =====
+Benchmark 1: cd bench/corpus/tree-1m && /home/ubuntu/work/flashpoint/./target/release/ff --no-index 'ini' > /dev/null (3 runs)
+                mean     ±       σ          min     …     max
+  Wall Time   17.142 s   ±   0.994 s     16.066 s   …  18.027 s
+  Memory        53.4 MiB ±     0.0 MiB     53.3 MiB …    53.4 MiB
+ 
+
+===== R1T-pipe-ini =====
+Benchmark 1: rg --files bench/corpus/tree-1m | fzf --filter 'ini' > /dev/null (3 runs)
+                mean     ±       σ          min     …     max
+  Wall Time   12.022 s   ±   2.669 s      9.018 s   …  14.119 s
+  Memory       189.7 MiB ±     2.1 MiB    188.1 MiB …   192.1 MiB
+ 
+
+===== R1T-ff-src/main =====
+Benchmark 1: cd bench/corpus/tree-1m && /home/ubuntu/work/flashpoint/./target/release/ff 'src/main' > /dev/null (17 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    143.4 ms  ±    46.0 ms      90.1 ms  …   287.2 ms
+  Memory        49.7 MiB ±     0.1 MiB     49.6 MiB …    49.8 MiB
+ 
+
+===== R1T-ff-walk-src/main =====
+Benchmark 1: cd bench/corpus/tree-1m && /home/ubuntu/work/flashpoint/./target/release/ff --no-index 'src/main' > /dev/null (3 runs)
+                mean     ±       σ          min     …     max
+  Wall Time   17.991 s   ±   2.612 s     16.018 s   …  20.953 s
+  Memory        50.6 MiB ±     0.1 MiB     50.4 MiB …    50.7 MiB
+ 
+
+===== R1T-pipe-src/main =====
+Benchmark 1: rg --files bench/corpus/tree-1m | fzf --filter 'src/main' > /dev/null (3 runs)
+                mean     ±       σ          min     …     max
+  Wall Time   11.834 s   ±   1.069 s     10.631 s   …  12.675 s
+  Memory       136.3 MiB ±     0.2 MiB    136.1 MiB …   136.6 MiB
+ 
+
+===== R1T-ff-kernel =====
+Benchmark 1: cd bench/corpus/tree-1m && /home/ubuntu/work/flashpoint/./target/release/ff 'kernel' > /dev/null (42 runs)
+                mean     ±       σ          min     …     max
+  Wall Time     86.2 ms  ±    14.5 ms      67.1 ms  …   125.7 ms
+  Memory        51.0 MiB ±     0.1 MiB     50.7 MiB …    51.2 MiB
+ 
+
+===== R1T-ff-walk-kernel =====
+Benchmark 1: cd bench/corpus/tree-1m && /home/ubuntu/work/flashpoint/./target/release/ff --no-index 'kernel' > /dev/null (3 runs)
+                mean     ±       σ          min     …     max
+  Wall Time   19.341 s   ±   2.849 s     17.386 s   …  22.610 s
+  Memory        52.2 MiB ±     0.1 MiB     52.1 MiB …    52.2 MiB
+ 
+
+===== R1T-pipe-kernel =====
+Benchmark 1: rg --files bench/corpus/tree-1m | fzf --filter 'kernel' > /dev/null (3 runs)
+                mean     ±       σ          min     …     max
+  Wall Time   11.242 s   ±   2.553 s      9.077 s   …  14.057 s
+  Memory       153.5 MiB ±     0.6 MiB    152.8 MiB …   153.8 MiB
+ 
+
+===== R4-rg-get_random_u32 =====
+Benchmark 1: rg --no-messages -l 'get_random_u32' bench/corpus/linux > /dev/null (10 runs)
+                mean     ±       σ          min     …     max
+  Wall Time   17.269 s   ±  18.187 s      1.087 s   …  48.475 s
+  Memory         7.5 MiB ±     0.2 MiB      7.2 MiB …     7.8 MiB
+ 
+
+done: 20261010T212816Z

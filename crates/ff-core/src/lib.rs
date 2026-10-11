@@ -1,0 +1,15 @@
+//! Core engine for `ff`: filesystem walking, indexing, path matching, and
+//! content search.
+
+pub mod content;
+pub mod daemon;
+pub mod frecency;
+pub mod git;
+pub mod index;
+pub mod matcher;
+pub mod paths;
+pub mod session;
+pub mod walk;
+
+/// Crate version, used for `ff --version` and the index header.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
