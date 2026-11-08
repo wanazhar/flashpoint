@@ -212,6 +212,12 @@ pub fn collect_files_with_config(root: &Path, config: &WalkConfig) -> Paths {
     collect_with_config(root, false, config)
 }
 
+/// [`collect_files_with_config`] keeping the root prefix on every path, the
+/// listing format `rg --files ROOT` produces.
+pub fn collect_files_with_config_prefixed(root: &Path, config: &WalkConfig) -> Paths {
+    collect_with_config(root, true, config)
+}
+
 fn collect_with_config(root: &Path, keep_prefix: bool, config: &WalkConfig) -> Paths {
     let root_bytes = root.as_os_str().as_bytes();
     let mut builder = WalkBuilder::new(root);
@@ -308,7 +314,7 @@ fn collect_with_config(root: &Path, keep_prefix: bool, config: &WalkConfig) -> P
                     .and_then(|e| e.to_str())
                     .is_some_and(|ext| {
                         let lowered = ext.to_ascii_lowercase().into_bytes();
-                        self.extensions.iter().any(|allowed| *allowed == lowered)
+                        self.extensions.contains(&lowered)
                     });
                 if !matches {
                     return ignore::WalkState::Continue;
@@ -320,14 +326,13 @@ fn collect_with_config(root: &Path, keep_prefix: bool, config: &WalkConfig) -> P
                 Some(FileType::Directory) => is_dir,
                 Some(FileType::Symlink) => ft.is_some_and(|k| k.is_symlink()),
                 Some(FileType::Executable) => {
-                    let executable = ft.is_some_and(|k| k.is_file()) && {
+                    ft.is_some_and(|k| k.is_file()) && {
                         use std::os::unix::fs::PermissionsExt;
                         entry
                             .metadata()
                             .ok()
                             .is_some_and(|m| m.permissions().mode() & 0o111 != 0)
-                    };
-                    executable
+                    }
                 }
                 Some(FileType::Empty) => {
                     let size = entry.metadata().ok().map(|m| m.len());
@@ -347,8 +352,7 @@ fn collect_with_config(root: &Path, keep_prefix: bool, config: &WalkConfig) -> P
                 return ignore::WalkState::Continue;
             }
 
-            self.local
-                .push(relative.strip_prefix(b"./").unwrap_or(relative));
+            self.local.push(relative);
             ignore::WalkState::Continue
         }
     }

@@ -3,7 +3,7 @@
 //!
 //! `content.bin` sits next to `index.bin` in the cache dir and is keyed the
 //! same way. It stores postings (delta-varint file ids) only for trigrams whose
-//! document frequency is at most [`MAX_DF`]; frequently-occurring trigrams are
+//! document frequency is at most `MAX_DF`; frequently-occurring trigrams are
 //! recorded in a bitmap instead. Files that are too large or look binary are
 //! listed as *live* and always scanned. Pruning is exact and *one-sided*: a
 //! file is a candidate if the postings say so, if it is live, or if no pruning
@@ -496,6 +496,12 @@ fn line_text(data: &[u8], offset: usize) -> Vec<u8> {
 /// second pass reads from a warm page cache, so this is the right side of the
 /// bargain for anything that has to survive a real repository.
 pub fn build(paths: &Index, dest: &Path) -> io::Result<BuildStats> {
+    build_with_max_df(paths, dest, MAX_DF)
+}
+
+/// [`build`] with an explicit document-frequency cutoff, so tests can exercise
+/// the frequent-key path without manufacturing 65k files.
+fn build_with_max_df(paths: &Index, dest: &Path, max_df: u32) -> io::Result<BuildStats> {
     let started = Instant::now();
     let root = paths.root().to_path_buf();
     let count = paths.len();
@@ -514,21 +520,25 @@ pub fn build(paths: &Index, dest: &Path) -> io::Result<BuildStats> {
     let mut frequent = vec![0u8; FREQUENT_BYTES];
     for key in 0..KEY_SPACE {
         let seen = cursor[key].load(Ordering::Relaxed);
-        if seen > MAX_DF {
+        if seen > max_df {
+            // Still record the key so the bitmap can represent it, but give it
+            // no posting list. Its cursor stays monotonic: the fill pass skips
+            // frequent keys, and emit treats the key as an empty run.
             frequent[key >> 3] |= 1 << (key & 7);
-            cursor[key].store(0, Ordering::Relaxed);
+            max_key = max_key.max(key as u32);
+            cursor[key].store(total as u32, Ordering::Relaxed);
             continue;
         }
-        if seen > 0 && key as u32 > max_key {
-            max_key = key as u32;
+        if seen > 0 {
+            max_key = max_key.max(key as u32);
         }
         cursor[key].store(total as u32, Ordering::Relaxed);
         total += seen as usize;
-    }
-    if total > u32::MAX as usize {
-        return Err(io::Error::other(
-            "content index would exceed 4 GiB of postings; raise MAX_DF or index less",
-        ));
+        if total > u32::MAX as usize {
+            return Err(io::Error::other(
+                "content index would exceed 4 GiB of postings; raise MAX_DF or index less",
+            ));
+        }
     }
     // A small repository should not ship a 2 MiB bitmap of zeros: the frequent
     // set only has to cover keys we have actually seen.
@@ -537,7 +547,7 @@ pub fn build(paths: &Index, dest: &Path) -> io::Result<BuildStats> {
 
     // ---- pass 2: place each (key, file) into its slot ---------------------
     let mut ids: Vec<u32> = vec![0u32; total];
-    let live = fill_files(paths, &root, &cursor, &mut ids);
+    let live = fill_files(paths, &root, &cursor, &mut ids, &frequent);
     // The fill pass published through relaxed atomics; pair that with one
     // acquire fence so the `ids` writes are visible to the emit pass below.
     std::sync::atomic::fence(Ordering::Acquire);
@@ -547,8 +557,8 @@ pub fn build(paths: &Index, dest: &Path) -> io::Result<BuildStats> {
     let mut offsets_out: Vec<u32> = Vec::new();
     let mut postings: Vec<u8> = Vec::new();
     let mut previous_start = 0usize;
-    for key in 0..KEY_SPACE {
-        let end_at = cursor[key].load(Ordering::Relaxed) as usize;
+    for (key, cursor_entry) in cursor.iter().enumerate() {
+        let end_at = cursor_entry.load(Ordering::Relaxed) as usize;
         let run = &ids[previous_start..end_at];
         previous_start = end_at;
         if run.is_empty() {
@@ -557,6 +567,11 @@ pub fn build(paths: &Index, dest: &Path) -> io::Result<BuildStats> {
         // Files are visited in ascending order, so a run is normally already
         // sorted with non-negative deltas. Verify rather than assume: a wrong
         // delta silently corrupts every downstream read.
+        // The offsets table stores the *start* of each key's run; the extra
+        // final entry is the end of the last run. Pushing the length after
+        // writing shifted every lookup to the next key's postings.
+        keys_out.push(key as u32);
+        offsets_out.push(postings.len() as u32);
         if run.windows(2).any(|w| w[0] >= w[1]) {
             let mut owned = run.to_vec();
             owned.sort_unstable();
@@ -565,8 +580,6 @@ pub fn build(paths: &Index, dest: &Path) -> io::Result<BuildStats> {
         } else {
             write_run(&mut postings, run);
         }
-        keys_out.push(key as u32);
-        offsets_out.push(postings.len() as u32);
     }
     offsets_out.push(postings.len() as u32);
     drop(ids);
@@ -656,7 +669,14 @@ fn count_files(paths: &Index, root: &Path, cursor: &[AtomicU32]) -> Vec<u32> {
 ///
 /// Files that cannot be indexed are reported as *live* and scanned
 /// unconditionally at query time.
-fn fill_files(paths: &Index, root: &Path, cursor: &[AtomicU32], ids: &mut [u32]) -> Vec<u32> {
+fn fill_files(
+    paths: &Index,
+    root: &Path,
+    cursor: &[AtomicU32],
+    ids: &mut [u32],
+    frequent: &[u8],
+) -> Vec<u32> {
+    let capacity = ids.len();
     let table = SlotTable { ids };
     (0..paths.len() as u32)
         .into_par_iter()
@@ -664,8 +684,24 @@ fn fill_files(paths: &Index, root: &Path, cursor: &[AtomicU32], ids: &mut [u32])
             None => Some(id),
             Some(keys) => {
                 for key in keys {
+                    // Frequent keys have no posting list; they are answered
+                    // from the bitmap at query time. Incrementing their cursor
+                    // here would write into slot 0 and corrupt another key's
+                    // postings.
+                    let byte = key as usize >> 3;
+                    if frequent
+                        .get(byte)
+                        .is_some_and(|bits| bits & (1 << (key & 7)) != 0)
+                    {
+                        continue;
+                    }
                     let slot = cursor[key as usize].fetch_add(1, Ordering::Relaxed) as usize;
-                    table.place(slot, id);
+                    // A file that changed between the counting and filling
+                    // passes can claim one slot more than was reserved. Drop
+                    // the extra rather than writing out of bounds.
+                    if slot < capacity {
+                        table.place(slot, id);
+                    }
                 }
                 None
             }
@@ -909,7 +945,7 @@ fn read_capped(path: &Path, max_size: u64) -> io::Result<Sniffed> {
     }
     let mut bytes = Vec::with_capacity(len as usize);
     std::io::Read::read_to_end(&mut file, &mut bytes)?;
-    if len > max_size {
+    if bytes.len() as u64 > max_size {
         // The file grew between `stat` and `read`.
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -1015,7 +1051,10 @@ impl Header {
             return Err(invalid("content index sections out of bounds"));
         }
         // These sections are reinterpreted as `u32`.
-        if keys_off % 4 != 0 || offsets_off % 4 != 0 || live_off % 4 != 0 {
+        if !keys_off.is_multiple_of(4)
+            || !offsets_off.is_multiple_of(4)
+            || !live_off.is_multiple_of(4)
+        {
             return Err(invalid("content index section misaligned"));
         }
         Ok(Self {
@@ -1176,6 +1215,66 @@ mod tests {
         content.check_postings().unwrap();
         let key = pack_key(b'a', b'b', b'c');
         assert_eq!(content.posting_len(key), 1, "repeat.txt must appear once");
+    }
+
+    #[test]
+    fn each_trigram_decodes_to_its_own_postings() {
+        // Regression guard for an offsets table that stored run *ends*: every
+        // lookup then decoded the next key's posting list, so literals made of
+        // several trigrams pruned away files that really matched.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), b"alpha only").unwrap();
+        std::fs::write(dir.path().join("b.txt"), b"bravo only").unwrap();
+        std::fs::write(dir.path().join("c.txt"), b"charlie only").unwrap();
+        let paths_file = dir.path().join("index.bin");
+        let content_file = dir.path().join("content.bin");
+        crate::index::build(dir.path(), &paths_file).unwrap();
+        let paths = Index::open(&paths_file, dir.path()).unwrap();
+        build(&paths, &content_file).unwrap();
+
+        let content = ContentIndex::open(&content_file, dir.path()).unwrap();
+        content.check_postings().unwrap();
+        for (needle, expected) in [("alpha", "a.txt"), ("bravo", "b.txt"), ("charlie", "c.txt")] {
+            let candidates = content.candidates(needle, paths.len());
+            assert_eq!(candidates.len(), 1, "{needle}: {candidates:?}");
+            assert!(
+                paths
+                    .get(candidates[0] as usize)
+                    .ends_with(expected.as_bytes()),
+                "{needle} decoded to {:?}",
+                String::from_utf8_lossy(paths.get(candidates[0] as usize))
+            );
+        }
+    }
+
+    #[test]
+    fn frequent_keys_get_no_postings_and_never_corrupt_others() {
+        // Two files share `zzz`, so with a cutoff of 1 the key must become
+        // "frequent": no posting list, but also no writes into slot 0 of the
+        // postings array and no panic while emitting runs.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), b"zzz one").unwrap();
+        std::fs::write(dir.path().join("b.txt"), b"zzz two").unwrap();
+        std::fs::write(dir.path().join("c.txt"), b"unique").unwrap();
+        let paths_file = dir.path().join("index.bin");
+        let content_file = dir.path().join("content.bin");
+        crate::index::build(dir.path(), &paths_file).unwrap();
+        let paths = Index::open(&paths_file, dir.path()).unwrap();
+        build_with_max_df(&paths, &content_file, 1).unwrap();
+
+        let content = ContentIndex::open(&content_file, dir.path()).unwrap();
+        content.check_postings().unwrap();
+        let key = pack_key(b'z', b'z', b'z');
+        assert_eq!(
+            content.posting_len(key),
+            0,
+            "frequent key needs no postings"
+        );
+        // The bitmap must keep the high key value, or `candidates` would treat
+        // the frequent key as absent and prune away real matches.
+        assert!(content.is_frequent(key), "frequent bitmap was truncated");
+        let candidates = content.candidates("zzz", paths.len());
+        assert_eq!(candidates.len(), paths.len(), "{candidates:?}");
     }
 
     #[test]

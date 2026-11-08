@@ -8,6 +8,7 @@ pub mod git;
 pub mod index;
 pub mod matcher;
 pub mod paths;
+pub mod search;
 pub mod session;
 pub mod sync;
 pub mod walk;

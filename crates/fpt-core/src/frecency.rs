@@ -1,7 +1,7 @@
 //! Frecency tracking (frequency + recency) for boosting relevant files.
 //!
 //! Stores access history per root under `$XDG_CACHE_HOME/fpt/<hash>/frecency.bin`
-//! (or `<root>/.fpt/frecency.bin`). Files selected by the user or accessed by tools
+//! (or `<root>/.ff/frecency.bin`). Files selected by the user or accessed by tools
 //! receive a decaying score boost on subsequent searches.
 
 use std::collections::HashMap;
@@ -93,6 +93,11 @@ impl FrecencyStore {
         Ok(())
     }
 
+    /// True when no access has been recorded for this root.
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+
     /// Record an access to `path`, updating access count and timestamp.
     pub fn record_access(&mut self, path: &[u8]) {
         let hash = hash_path(path);
@@ -103,7 +108,7 @@ impl FrecencyStore {
     }
 
     /// Calculate score boost for `path` based on access frequency and recency.
-    /// Returns a bonus between 0 and 200.
+    /// Returns a bonus between 0 and 250.
     pub fn boost(&self, path: &[u8]) -> u32 {
         let hash = hash_path(path);
         let Some(&(count, last_time)) = self.records.get(&hash) else {

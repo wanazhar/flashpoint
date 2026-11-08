@@ -15,11 +15,12 @@
 //! The prefilter is deliberately *not* a subsequence test. An earlier version
 //! walked every path byte-by-byte to check that the query was a subsequence,
 //! which duplicates work `nucleo` already does far faster — measured at a 3x
-//! slowdown on a 1M-path tree. [`tests::prefilter_never_rejects_a_real_match`]
+//! slowdown on a 1M-path tree. The `prefilter_never_rejects_a_real_match` test
 //! pins the prefilter to the weaker-but-sound contract so that stays true.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::ops::Range;
 use std::time::Instant;
 
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
@@ -60,13 +61,23 @@ where
     F: Sync + Fn(usize) -> u32,
 {
     if query.is_empty() {
-        return (0..source.len() as u32)
-            .map(|index| Ranked { index, score: 0 })
+        // An empty query matches everything. Frecency (when attached) decides
+        // the order; with no boosts at all, keep the source's own order so
+        // walk-backed output stays exactly as it was.
+        let mut out: Vec<Ranked> = (0..source.len())
+            .map(|index| Ranked {
+                index: index as u32,
+                score: boost(index),
+            })
             .collect();
+        if out.iter().any(|hit| hit.score != 0) {
+            sort(&mut out, source, false);
+        }
+        return out;
     }
     let query = Query::parse(query);
     let mut out = Vec::new();
-    scan(source, &query, 0, source.len(), &mut out, &boost);
+    scan(source, &query, 0..source.len(), &mut out, &boost);
     sort(&mut out, source, false);
     out
 }
@@ -94,7 +105,7 @@ where
         .into_par_iter()
         .map(|(start, end)| {
             let mut partial = Vec::new();
-            scan(source, &query, start, end, &mut partial, &boost);
+            scan(source, &query, start..end, &mut partial, &boost);
             partial
         })
         .collect::<Vec<_>>()
@@ -134,59 +145,48 @@ fn ranges_for(len: usize) -> Vec<(usize, usize)> {
 fn scan<S: PathSource, F>(
     source: &S,
     query: &Query,
-    start: usize,
-    end: usize,
+    range: Range<usize>,
     out: &mut Vec<Ranked>,
     boost: &F,
 ) where
     F: Sync + Fn(usize) -> u32,
 {
-    if !query.matches_anything {
-        return;
-    }
-    let mut matcher = Matcher::new(Config::DEFAULT);
-    let mut char_buf = Vec::new();
+    let mut scratch = Scratch::new();
     match source.masks() {
-        Some(masks) => scan_masked(
-            source,
-            query,
-            masks,
-            start,
-            end,
-            out,
-            boost,
-            &mut matcher,
-            &mut char_buf,
-        ),
-        None => scan_unmasked(
-            source,
-            query,
-            start,
-            end,
-            out,
-            boost,
-            &mut matcher,
-            &mut char_buf,
-        ),
+        Some(masks) => scan_masked(source, query, masks, range, out, boost, &mut scratch),
+        None => scan_unmasked(source, query, range, out, boost, &mut scratch),
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Per-thread matcher state. Grouping these two allocations keeps the scan
+/// functions under clippy's argument limit without a suppression.
+struct Scratch {
+    matcher: Matcher,
+    char_buf: Vec<char>,
+}
+
+impl Scratch {
+    fn new() -> Self {
+        Self {
+            matcher: Matcher::new(Config::DEFAULT),
+            char_buf: Vec::new(),
+        }
+    }
+}
+
 fn scan_masked<S: PathSource, F>(
     source: &S,
     query: &Query,
     masks: &[u64],
-    start: usize,
-    end: usize,
+    range: Range<usize>,
     out: &mut Vec<Ranked>,
     boost: &F,
-    matcher: &mut Matcher,
-    char_buf: &mut Vec<char>,
+    scratch: &mut Scratch,
 ) where
     F: Sync + Fn(usize) -> u32,
 {
     let (need_lo, need_hi) = query.mask();
-    for index in start..end {
+    for index in range {
         let at = index * MASK_WORDS;
         let lo = masks[at];
         let hi = masks[at + 1];
@@ -197,44 +197,45 @@ fn scan_masked<S: PathSource, F>(
         if !query.may_match(bytes) {
             continue;
         }
-        push_score(bytes, index, query, out, boost, matcher, char_buf);
+        push_score(bytes, index, query, out, boost, scratch);
     }
 }
 
 fn scan_unmasked<S: PathSource, F>(
     source: &S,
     query: &Query,
-    start: usize,
-    end: usize,
+    range: Range<usize>,
     out: &mut Vec<Ranked>,
     boost: &F,
-    matcher: &mut Matcher,
-    char_buf: &mut Vec<char>,
+    scratch: &mut Scratch,
 ) where
     F: Sync + Fn(usize) -> u32,
 {
-    for index in start..end {
+    for index in range {
         let bytes = source.get(index);
         if !query.may_match(bytes) {
             continue;
         }
-        push_score(bytes, index, query, out, boost, matcher, char_buf);
+        push_score(bytes, index, query, out, boost, scratch);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn push_score<F>(
     bytes: &[u8],
     index: usize,
     query: &Query,
     out: &mut Vec<Ranked>,
     boost: &F,
-    matcher: &mut Matcher,
-    char_buf: &mut Vec<char>,
+    scratch: &mut Scratch,
 ) where
     F: Sync + Fn(usize) -> u32,
 {
-    let Some(score) = score_one(bytes, &query.pattern, matcher, char_buf) else {
+    let Some(score) = score_one(
+        bytes,
+        &query.pattern,
+        &mut scratch.matcher,
+        &mut scratch.char_buf,
+    ) else {
         return;
     };
     let extra = boost(index);
@@ -337,23 +338,21 @@ fn is_plain_byte(byte: u8) -> bool {
 struct Query {
     pattern: Pattern,
     words: Vec<WordPrefilter>,
-    /// False when the pattern is pure syntax (e.g. only `!` terms) and we
-    /// cannot prove anything about the candidates.
-    matches_anything: bool,
 }
 
 impl Query {
     fn parse(query: &str) -> Self {
         let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
+        // Words we cannot model (pure negation, matcher syntax) are simply
+        // omitted: their absence disables that part of the prefilter, while
+        // `may_match` still returns true when no filters are left. Returning
+        // no results for them would be wrong — a query like `!test` matches
+        // every path without "test" in it.
         let words: Vec<WordPrefilter> = query
             .split_whitespace()
             .filter_map(WordPrefilter::new)
             .collect();
-        Self {
-            pattern,
-            matches_anything: !words.is_empty(),
-            words,
-        }
+        Self { pattern, words }
     }
 
     #[inline]
@@ -434,10 +433,19 @@ where
         return Vec::new();
     }
     if query.is_empty() {
-        let n = source.len().min(k);
-        return (0..n as u32)
-            .map(|index| Ranked { index, score: 0 })
+        // Evaluate the boost everywhere before trimming, otherwise the first
+        // k paths win by index order and frecency can never reorder them.
+        let mut out: Vec<Ranked> = (0..source.len())
+            .map(|index| Ranked {
+                index: index as u32,
+                score: boost(index),
+            })
             .collect();
+        if out.iter().any(|hit| hit.score != 0) {
+            sort(&mut out, source, true);
+        }
+        out.truncate(k);
+        return out;
     }
     if source.len() < PARALLEL_MIN {
         let mut out = rank_with_boost(source, query, boost);
@@ -446,17 +454,13 @@ where
     }
 
     let query = Query::parse(query);
-    if !query.matches_anything {
-        return Vec::new();
-    }
     let ranges = ranges_for(source.len());
     let masks = source.masks();
 
     let heap: BinaryHeap<Reverse<HeapEntry>> = ranges
         .into_par_iter()
         .map(|(start, end)| {
-            let mut matcher = Matcher::new(Config::DEFAULT);
-            let mut char_buf = Vec::new();
+            let mut scratch = Scratch::new();
             let mut local: BinaryHeap<Reverse<HeapEntry>> = BinaryHeap::new();
             let mut hits: Vec<Ranked> = Vec::new();
             if let Some(masks) = masks {
@@ -464,24 +468,13 @@ where
                     source,
                     &query,
                     masks,
-                    start,
-                    end,
+                    start..end,
                     &mut hits,
                     &boost,
-                    &mut matcher,
-                    &mut char_buf,
+                    &mut scratch,
                 );
             } else {
-                scan_unmasked(
-                    source,
-                    &query,
-                    start,
-                    end,
-                    &mut hits,
-                    &boost,
-                    &mut matcher,
-                    &mut char_buf,
-                );
+                scan_unmasked(source, &query, start..end, &mut hits, &boost, &mut scratch);
             }
             for Ranked { index, score } in hits {
                 push_topk(&mut local, k, HeapEntry { score, index });
@@ -560,10 +553,17 @@ where
     F: Sync + Fn(usize) -> u32,
 {
     if query.is_empty() {
-        return ids
+        let mut out: Vec<Ranked> = ids
             .iter()
-            .map(|&index| Ranked { index, score: 0 })
+            .map(|&index| Ranked {
+                index,
+                score: boost(index as usize),
+            })
             .collect();
+        if out.iter().any(|hit| hit.score != 0) {
+            sort(&mut out, source, false);
+        }
+        return out;
     }
 
     let query = Query::parse(query);
@@ -575,8 +575,7 @@ where
             .max(1024);
         ids.par_chunks(chunk)
             .flat_map_iter(|chunk| {
-                let mut matcher = Matcher::new(Config::DEFAULT);
-                let mut char_buf = Vec::new();
+                let mut scratch = Scratch::new();
                 let mut local = Vec::new();
                 for &index in chunk {
                     let bytes = source.get(index as usize);
@@ -589,16 +588,14 @@ where
                         &query,
                         &mut local,
                         &boost,
-                        &mut matcher,
-                        &mut char_buf,
+                        &mut scratch,
                     );
                 }
                 local
             })
             .collect()
     } else {
-        let mut matcher = Matcher::new(Config::DEFAULT);
-        let mut char_buf = Vec::new();
+        let mut scratch = Scratch::new();
         let mut local = Vec::new();
         for &index in ids {
             let bytes = source.get(index as usize);
@@ -611,8 +608,7 @@ where
                 &query,
                 &mut local,
                 &boost,
-                &mut matcher,
-                &mut char_buf,
+                &mut scratch,
             );
         }
         local
@@ -628,9 +624,6 @@ pub fn count_matches<S: PathSource>(source: &S, query: &str) -> usize {
         return source.len();
     }
     let query = Query::parse(query);
-    if !query.matches_anything {
-        return 0;
-    }
     let mut matcher = Matcher::new(Config::DEFAULT);
     let mut char_buf = Vec::new();
     let count = std::sync::atomic::AtomicUsize::new(0);
@@ -745,6 +738,31 @@ mod tests {
         assert_eq!(
             ranked.iter().map(|hit| hit.index).collect::<Vec<_>>(),
             vec![0, 1, 2]
+        );
+    }
+
+    #[test]
+    fn negation_only_queries_scan_everything() {
+        let paths = arena(&["src/main.rs", "src/test_main.rs", "docs/readme.md"]);
+        let hits: Vec<Vec<u8>> = rank(&paths, "!main")
+            .iter()
+            .map(|hit| paths.get(hit.index as usize).to_vec())
+            .collect();
+        assert_eq!(hits, vec![b"docs/readme.md".to_vec()]);
+    }
+
+    #[test]
+    fn empty_query_honours_the_boost() {
+        let paths = arena(&["a.rs", "b.rs", "c.rs"]);
+        let boosted = rank_top_k_with_boost(&paths, "", 2, |index| if index == 2 { 10 } else { 0 });
+        assert_eq!(boosted[0].index, 2);
+        assert_eq!(boosted.len(), 2);
+
+        // Without a boost the input order is preserved, not re-sorted.
+        let plain = rank_top_k(&paths, "", 2);
+        assert_eq!(
+            plain.iter().map(|hit| hit.index).collect::<Vec<_>>(),
+            vec![0, 1]
         );
     }
 

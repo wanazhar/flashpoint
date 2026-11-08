@@ -95,10 +95,11 @@ impl Index {
     /// Map and validate an index file, refusing anything corrupt, truncated, or
     /// built for a different root.
     ///
-    /// Validation is entirely structural: every section is bounds- and
-    /// alignment-checked here, and the per-path span table is *not* walked. An
-    /// index produced by [`build`] is well-formed by construction, and readers
-    /// only ever see a complete file because the writer renames it into place.
+    /// Validation is structural: every section is bounds- and alignment-checked
+    /// here, while each span is bounds-checked when read. Walking the whole span
+    /// table up front would add a linear pass to every query on a million-path
+    /// index; the checked read in [`Index::get`] costs nothing measurable and
+    /// turns a corrupt entry into an empty path instead of a panic.
     pub fn open(file: &Path, expected_root: &Path) -> io::Result<Self> {
         let data = File::open(file)?;
         let mmap = unsafe { MmapOptions::new().map(&data)? };
@@ -145,6 +146,12 @@ impl Index {
     pub fn bytes(&self) -> usize {
         self.mmap.len()
     }
+
+    /// Walker settings recorded when this index was built. A query made with
+    /// different settings must not be answered from this index.
+    pub fn walk_flags(&self) -> u16 {
+        self.flags
+    }
 }
 
 impl PathSource for Index {
@@ -153,10 +160,17 @@ impl PathSource for Index {
     }
 
     fn get(&self, index: usize) -> &[u8] {
+        if index >= self.path_count {
+            return &[];
+        }
         let at = self.spans_off + index * 8;
         let offset = get_u32(&self.mmap, at) as usize;
         let len = get_u32(&self.mmap, at + 4) as usize;
-        &self.mmap[self.arena_off + offset..self.arena_off + offset + len]
+        let start = self.arena_off.saturating_add(offset);
+        let end = start.saturating_add(len);
+        // A corrupt span (or one past the count) degrades to an empty path
+        // rather than slicing outside the mapping.
+        self.mmap.get(start..end).unwrap_or(&[])
     }
 
     fn masks(&self) -> Option<&[u64]> {
@@ -232,7 +246,7 @@ fn validate(mmap: &[u8]) -> io::Result<()> {
         return Err(invalid("index sections out of bounds"));
     }
     // The mask table is reinterpreted as `u64`; require 8-byte alignment.
-    if masks_off % 8 != 0 {
+    if !masks_off.is_multiple_of(8) {
         return Err(invalid("mask table misaligned"));
     }
     if count > 0 && spans_off < HEADER_LEN {
@@ -360,10 +374,10 @@ fn unique_temp(dest: &Path) -> PathBuf {
 }
 
 fn cache_base() -> io::Result<PathBuf> {
-    if let Some(dir) = std::env::var_os("XDG_CACHE_HOME") {
-        if !dir.is_empty() {
-            return Ok(PathBuf::from(dir));
-        }
+    if let Some(dir) = std::env::var_os("XDG_CACHE_HOME")
+        && !dir.is_empty()
+    {
+        return Ok(PathBuf::from(dir));
     }
     match std::env::var_os("HOME") {
         Some(home) => Ok(PathBuf::from(home).join(".cache")),
@@ -536,6 +550,17 @@ mod tests {
 
         let foreign_root = tempfile::tempdir().unwrap();
         assert!(Index::open(&good, foreign_root.path()).is_err());
+
+        // A span that runs past the arena must not panic; it reads as an empty
+        // path, which is harmless in every consumer.
+        let spans_off = get_u64(&bytes, OFF_SPANS_OFF) as usize;
+        let mut bad_span = bytes.clone();
+        bad_span[spans_off + 4..spans_off + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+        let span_path = scratch.path().join("bad-span.bin");
+        std::fs::write(&span_path, &bad_span).unwrap();
+        let index = Index::open(&span_path, &root).unwrap();
+        assert!(index.get(0).is_empty());
+        assert!(!index.get(1).is_empty(), "other spans still read normally");
     }
 
     /// Flipping any single header byte must either be rejected outright or

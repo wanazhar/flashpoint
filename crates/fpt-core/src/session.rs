@@ -75,9 +75,14 @@ impl<'a, S: PathSource> Session<'a, S> {
         }
 
         if query.is_empty() {
-            let ranked = match self.limit {
-                Some(k) => rank_top_k(self.source, "", k),
-                None => rank_parallel(self.source, ""),
+            // The boost is normally moved out below; the empty-query path is
+            // the one users see first (the TUI opens on it), so frecency must
+            // apply here too.
+            let ranked = match (self.boost.as_deref(), self.limit) {
+                (Some(boost), Some(k)) => rank_top_k_with_boost(self.source, "", k, boost),
+                (Some(boost), None) => rank_parallel_with_boost(self.source, "", boost),
+                (None, Some(k)) => rank_top_k(self.source, "", k),
+                (None, None) => rank_parallel(self.source, ""),
             };
             let truncated = self.limit.is_some_and(|k| ranked.len() >= k);
             self.history.clear();
@@ -216,6 +221,16 @@ mod tests {
         assert_eq!(b.len(), 1, "b");
         let empty2 = session.set_query("");
         assert_eq!(empty2.len(), 3, "empty second");
+    }
+
+    #[test]
+    fn empty_query_applies_the_boost() {
+        let paths = arena(&["a.rs", "b.rs", "c.rs"]);
+        let mut session = Session::with_limit(&paths, 2);
+        session.set_boost(|index| if index == 2 { 50 } else { 0 });
+        let hits = session.set_query("");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].index, 2, "the boosted path should come first");
     }
 
     #[test]

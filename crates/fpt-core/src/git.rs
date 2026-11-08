@@ -11,7 +11,6 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 
 /// Git status of a file relative to the working tree.
@@ -154,33 +153,22 @@ pub fn batch_status(root: &Path, paths: &[Vec<u8>]) -> Vec<Status> {
 
 /// Ask git for the status of every path in one shot.
 ///
-/// Uses `-z` so paths arrive NUL-separated and unquoted, and passes an
-/// explicit `--` before the pathspecs so a filename beginning with `-` cannot
-/// be read as an option.
-fn git_status_map(root: &Path, paths: &[Vec<u8>]) -> Option<HashMap<Vec<u8>, Status>> {
-    let mut command = Command::new("git");
-    command
+/// `git status` has no `--pathspec-from-file` (unlike `git add`), so the
+/// previous implementation wrote pathspecs to a pipe git never read: that
+/// silently disabled annotations once the pipe filled. Ask for the whole tree
+/// instead and let the caller pick the paths it needs out of the map.
+///
+/// `-z` keeps paths NUL-separated and unquoted, so non-ASCII and filenames
+/// starting with `-` need no special handling.
+fn git_status_map(root: &Path, _paths: &[Vec<u8>]) -> Option<HashMap<Vec<u8>, Status>> {
+    let output = Command::new("git")
         .current_dir(root)
-        .args([
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-            "--",
-        ])
-        .stdin(Stdio::piped())
+        .args(["status", "--porcelain=v1", "-z", "--untracked-files=all"])
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = command.spawn().ok()?;
-    {
-        let mut stdin = child.stdin.take()?;
-        for path in paths {
-            // git reads pathspecs one per line on stdin.
-            stdin.write_all(path).ok()?;
-            stdin.write_all(b"\n").ok()?;
-        }
-    }
-    let output = child.wait_with_output().ok()?;
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
     if !output.status.success() {
         return None;
     }
