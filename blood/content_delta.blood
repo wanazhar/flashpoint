@@ -26,10 +26,10 @@ priv fn read_delta(path: str, mut index: ContentIndex) needs { std.sys.Fs } {
     let at: u64 = 24
     for _ in 0..count {
         let len = load_u64(bytes, at) ?? return
-        if len > bytes.len - at || bytes.len - at - len < 1056 { return }
+        if len > bytes.len - at || bytes.len - at - len < 544 { return }
         let .Some(id) = index.find_index(bytes[at + 8..at + 8 + len]) else { return }
-        changes.push((id, at, len + 1056u64))
-        at += 1056u64 + len
+        changes.push((id, at, len + 544u64))
+        at += 544u64 + len
     }
     if at != bytes.len { return }
     for (id, off, size) in changes {
@@ -56,9 +56,9 @@ priv fn write_delta(path: str, old: ContentIndex, updates: [u64], keep: [bool],
     }
     for i in updates {
         let record = results[i % width][i / width].record.view_of()
-        if record.len < 1056 { return false }
+        if record.len < 544 { return false }
         // Renames and membership changes always publish a complete index.
-        if old.find_index(record[8..record.len - 1048]) is .None { return false }
+        if old.find_index(record[8..record.len - 536]) is .None { return false }
         out.push_bytes(record)
     }
     if out.len() + 64 > 524288 { return false }
