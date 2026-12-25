@@ -38,6 +38,10 @@ test "parse filter search and conflicting modes" {
     assert bad_include.is_err()
     let bad_posix = try parse_args_bytes(words(["--list", "-E", "[[:alpha:]"]).view_of())
     assert bad_posix.is_err()
+    let typed = parse_args_bytes(words(["--list", "-t", "directory"]).view_of())?
+    assert typed.walk.file_type is .Some(.Directory)
+    let bad_type = try parse_args_bytes(words(["--list", "-t", "wat"]).view_of())
+    assert bad_type.is_err()
     let bare_negation = parse_args_bytes(words(["--list", "-g", "!"]).view_of())?
     assert bare_negation.walk.excludes.len() == 1
     assert bare_negation.walk.includes.is_empty()

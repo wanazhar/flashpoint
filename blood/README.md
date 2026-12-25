@@ -32,7 +32,7 @@ Also implemented:
 - Raw POSIX path bytes, including invalid UTF-8 and NUL bytes in stdin candidates.
 - Nucleo-style query atoms: fuzzy, substring, prefix, suffix, exact, negation, and escaped markers.
 - Empty-query passthrough and source-dependent tie-breaking.
-- `-H`/`--hidden`, `-I`/`--no-ignore`, `-d`/`--max-depth`, `-e`/`--extension`, `-E`/`--exclude`, `-g`/`--glob`, `--and-glob`, and `--no-glob`.
+- `-H`/`--hidden`, `-I`/`--no-ignore`, `-d`/`--max-depth`, `-t`/`--type` (`file`, `dir`, `symlink`, `executable`, `empty`), `-e`/`--extension`, `-E`/`--exclude`, `-g`/`--glob`, `--and-glob`, and `--no-glob`.
 - `-0`/`--null`, `--json-lines`, `--no-index`, `--no-cache`, `--help`, and `--version`.
 - Git status annotations from one raw-byte `git status --porcelain=v1 -z` subprocess per search (`M`, `S`, `MS`, `D`, `R`, `C`, `?`, `I`, `U`, `T`).
 - Interactive query editing, navigation, ranked results, stable multi-select IDs, help, bounded file previews, and raw-byte accept/cancel output.
@@ -73,7 +73,7 @@ Six accepted attempts landed: flat scanning, byte-search primitives, parallel ch
 
 ## Deferred subsystems
 
-The mmap path index, content index, fuzzy grep, daemon, incremental query sessions, symlink following, and file-type filters have not been rewritten. Unsupported modes are rejected rather than advertised as working.
+The mmap path index, content index, fuzzy grep, daemon, incremental query sessions, and symlink following have not been rewritten. Unsupported modes are rejected rather than advertised as working.
 
 ## Layout
 

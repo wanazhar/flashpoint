@@ -1,6 +1,15 @@
 /// Lossless filesystem traversal and globset-style path filters for the Blood rewrite.
 namespace fpt
 
+@derive(Copy, Eq, Show)
+pub enum FileType {
+    File,
+    Directory,
+    Symlink,
+    Executable,
+    Empty,
+}
+
 pub struct WalkConfig {
     hidden: bool = false,
     no_ignore: bool = false,
@@ -8,9 +17,44 @@ pub struct WalkConfig {
     extensions: Vec<str> = [],
     excludes: Vec<str> = [],
     includes: Vec<str> = [],
+    file_type: Option<FileType> = .None,
 }
 
 pub fn WalkConfig.new() -> WalkConfig { WalkConfig {} }
+
+pub fn file_type_of(text: str) -> Option<FileType> {
+    let lowered: str = std.text.ascii_lower_str(text)
+    if lowered == "f" || lowered == "file" { return .Some(.File) }
+    if lowered == "d" || lowered == "dir" || lowered == "directory" { return .Some(.Directory) }
+    if lowered == "l" || lowered == "symlink" { return .Some(.Symlink) }
+    if lowered == "x" || lowered == "executable" { return .Some(.Executable) }
+    if lowered == "e" || lowered == "empty" { return .Some(.Empty) }
+    .None
+}
+
+priv fn wants_entry(entry: walk.RawEntry, kind: Option<FileType>) -> bool needs { std.sys.Fs } {
+    let is_dir: bool = entry.kind is std.sys.FileKind.Dir
+    match kind {
+        .None => entry.kind is std.sys.FileKind.File,
+        .Some(.File) => entry.kind is std.sys.FileKind.File,
+        .Some(.Directory) => is_dir,
+        .Some(.Symlink) => entry.kind is std.sys.FileKind.Symlink,
+        .Some(.Executable) => {
+            if !(entry.kind is std.sys.FileKind.File) { return false }
+            let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(entry.path.view_of())) catch { std.sys.IoError { .. } => return false }
+            (st.mode & 0o111u16) != 0u16
+        },
+        .Some(.Empty) => {
+            let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(entry.path.view_of())) catch { std.sys.IoError { .. } => return false }
+            if st.len == 0u64 { return true }
+            if is_dir {
+                let list = std.sys.Fs.list(std.text.from_utf8_lossy(entry.path.view_of())) catch { std.sys.IoError { .. } => return false }
+                return list.len() == 0u64
+            }
+            false
+        },
+    }
+}
 
 priv struct ExcludedDir {
     rel: std.bytes.Bytes,
@@ -106,9 +150,12 @@ pub fn collect(root: std.bytes.Bytes, config: WalkConfig, prefixed: bool) -> Pat
             }
             continue
         }
-        if !(entry.kind is std.sys.FileKind.File) { continue }
-        if !extension_matches(entry.name.view_of(), config.extensions.view_of()) { continue }
-        if !included(candidate, entry.name.view_of(), config.includes.view_of()) { continue }
+        let is_dir: bool = entry.kind is std.sys.FileKind.Dir
+        if !is_dir {
+            if !extension_matches(entry.name.view_of(), config.extensions.view_of()) { continue }
+            if !included(candidate, entry.name.view_of(), config.includes.view_of()) { continue }
+        }
+        if !wants_entry(entry, config.file_type) { continue }
         let _ = paths.push(candidate)
     }
     paths

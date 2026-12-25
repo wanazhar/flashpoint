@@ -78,6 +78,49 @@ test "walk does not apply rgignore but keeps shared ignore files" {
     }
 }
 
+test "walk filters files directories symlinks executables and empty entries" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.os.Libc, walk.DarwinBulkSys } {
+        let tmp = std.r#test.TempDir.with_prefix("fpt-types")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root: str = tmp.path()
+        std.sys.Fs.make_dir_all(std.path.join(root, "empty_dir"))?
+        std.sys.Fs.make_dir_all(std.path.join(root, "sub"))?
+        for file in ["a.rs", "empty.txt", "run.sh", "sub/c.rs"] {
+            std.sys.Fs.write(std.path.join(root, file), if file == "empty.txt" { b"" } else { b"x" })?
+        }
+        std.sys.Fs.symlink(std.path.join(root, "a.rs"), std.path.join(root, "link.rs"))?
+        let chmod = std.sys.command("chmod")
+        std.sys.arg(mut chmod, "+x")
+        std.sys.arg(mut chmod, std.path.join(root, "run.sh"))
+        let _ = std.sys.Process.run(chmod)?
+        let raw = std.bytes.Bytes.from_vec(std.bytes.of_str(root))
+
+        let dirs = WalkConfig.new()
+        dirs.file_type = .Some(.Directory)
+        let d = collect(raw, dirs, false)
+        assert has_path(d, b"sub") && has_path(d, b"empty_dir")
+
+        let links = WalkConfig.new()
+        links.file_type = .Some(.Symlink)
+        let l = collect(raw, links, false)
+        assert l.len() == 1 && has_path(l, b"link.rs")
+
+        let execs = WalkConfig.new()
+        execs.file_type = .Some(.Executable)
+        let x = collect(raw, execs, false)
+        assert x.len() == 1 && has_path(x, b"run.sh")
+
+        let empties = WalkConfig.new()
+        empties.file_type = .Some(.Empty)
+        let e = collect(raw, empties, false)
+        assert has_path(e, b"empty.txt") && has_path(e, b"empty_dir")
+        assert !has_path(e, b"sub")
+
+        assert file_type_of("DIR") is .Some(.Directory)
+        assert file_type_of("wat") is .None
+    }
+}
+
 test "walk CLI globs cross directories and never reinclude exclusions" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, walk.DarwinBulkSys } {
         let tmp = std.r#test.TempDir.with_prefix("fpt-globs")?
