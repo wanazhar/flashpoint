@@ -51,9 +51,9 @@ fpt --completions SHELL    emit bash, zsh, fish, or PowerShell completions
 
 ### Content search
 
-- Literal and regex search with classes, quantifiers, alternation, anchors,
-  word boundaries, `\p{L}` / `\p{N}` properties, and `$0` / `$1` replacement
-  handling.
+- Literal search and a [byte-oriented regex subset](COMPATIBILITY.md#regex-subset)
+  with classes, repeats, alternation, and anchors. No grouping or Unicode
+  property matching. Both `$0` and `$1` expand to the whole match.
 - Context, counts, inversion, only-matching, vimgrep, NUL output, JSON output,
   binary handling, multiple `-e` patterns, and no-match exit status.
 - Native persistence:
