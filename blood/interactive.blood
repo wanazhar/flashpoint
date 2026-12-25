@@ -73,6 +73,11 @@ pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
     }
     let state = PickerState.new(move paths)
     state.show_preview = true
+    let h = terminal.TerminalHost.open() catch { std.sys.IoError { .. } => return 2 }
+    let grid: terminal.Grid = terminal.Grid.new(h.cols, h.rows)
+    let dirty: bool = true
+    picker_paint_grid(mut grid, mut state)
+    h.draw(grid)
     let frecency = FrecencyStore.load_for(opts.root)
     let boosts: Vec<u64> = frecency.boosts(state.paths)
     if boosts.len() < state.paths.len() {
@@ -85,9 +90,6 @@ pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
     for i in 0..statuses.len() { boosts[i] = boosts[i] + git_status_boost(statuses[i]) }
     if boosts.len() > 0 { state.apply_rank("", picker_top(state.paths, "", boosts.view_of())) }
 
-    let h = terminal.TerminalHost.open() catch { std.sys.IoError { .. } => return 2 }
-    let grid: terminal.Grid = terminal.Grid.new(h.cols, h.rows)
-    let dirty: bool = true
     let pending: bool = false
     let quit: bool = false
     let result_ch = std.sync.Channel.new<RankMsg>(2)
