@@ -18,3 +18,8 @@
 | Daemon | Unix socket, validated snapshot refresh by polling, silent client fallback |
 | Platforms | Linux aarch64 verified; other platforms are intentionally out of scope for now |
 | External executables at runtime | None in Blood sources |
+
+Quantified regexes use iterative suffix matching with work proportional to
+token count times subject length and linear temporary storage in subject
+length. Oversized decimal repeat counts saturate and cannot match. Plain
+sequences use a cursor. The supported grouping and Unicode subset is unchanged.

@@ -152,3 +152,8 @@ Measured on Linux aarch64, 2 vCPU, under a loaded shared host. See
 | `frecency.blood` | per-root frecency |
 | `globs.blood` / `completions.blood` | glob validation and shell completions |
 | `*_tests.blood` | unit, integration, robustness tests |
+
+Regex execution uses iterative matching. Quantified patterns keep greedy
+suffix results per byte. Very long individual lines and patterns that can
+cross line boundaries can still require substantial memory. Overflowing
+decimal repeat counts are treated as unsatisfiable.
