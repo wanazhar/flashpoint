@@ -25,7 +25,7 @@ def branch(rng):
 
 def run(binary, seed, cases, root):
     rng = random.Random(seed)
-    data = ["", "a", "aaaaab", "1a2b", "ABC_101", "aa bb aa"]
+    data = ["", "a", "aaaaab", "1a2b", "ABC_101", "aa bb aa", "abab ababcd aab aaab"]
     for _ in range(60):
         data.append("".join(rng.choices("aabbcx019 _ABC", k=rng.randrange(40))))
     (root / "input").write_text("\n".join(data) + "\n")
@@ -49,6 +49,14 @@ def run(binary, seed, cases, root):
         if expected != actual:
             raise AssertionError((seed, i, args, expected[0], actual[0],
                                   expected[1][:200], actual[1][:200]))
+    for pattern in ["(ab)+", "(a|b){2,3}", "^(ab|cd)+$", "(a{1,2}b|ab{2})+", "(ab|a){1,}", "(a)?b{2,}"]:
+        for flags in [[], ["-o"], ["-n"]]:
+            args = [*flags, pattern, "input"]
+            expected = result(["rg", "--no-config"])
+            actual = result([binary, "--grep", "--no-cache"])
+            if expected != actual:
+                raise AssertionError((seed, "grouped", args, expected[0], actual[0],
+                                      expected[1][:200], actual[1][:200]))
 
 
 if __name__ == "__main__":
