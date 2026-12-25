@@ -68,7 +68,8 @@ def large(binary, base, count, rounds, env, samples):
     frames = defaultdict(list)
     for _ in range(rounds):
         samples[f"{count}/repeat_list"].append(listing())
-        picker(binary, root, env, count, frames)
+        modules = count - 3 - math.ceil((count - 3) / 500)
+        picker(binary, root, env, count, frames, broad_hits=modules)
     for key, values in frames.items():
         samples[f"{count}/{key}"] = values
 

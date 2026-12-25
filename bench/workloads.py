@@ -29,7 +29,7 @@ def wait_frame(fd, query, hits, total):
         data = data[-256:] + os.read(fd, 65536)
 
 
-def picker(binary, root, env, total, samples):
+def picker(binary, root, env, total, samples, broad_hits=None):
     master, slave = pty.openpty()
     try:
         termios.tcsetwinsize(slave, (32, 120))
@@ -45,6 +45,13 @@ def picker(binary, root, env, total, samples):
                     os.write(master, b"z")
                     wait_frame(master, b"z" * n, 4 - n, total)
                     samples[f"rank_{n}"].append(elapsed(start))
+                if broad_hits is not None:
+                    # Replace the one-hit query in a single input batch. Checking
+                    # the changed count prevents timing only the query echo.
+                    start = time.perf_counter_ns()
+                    os.write(master, b"\x7f" * 3 + b"module")
+                    wait_frame(master, b"module", min(512, broad_hits), total)
+                    samples["rank_broad"].append(elapsed(start))
                 os.write(master, b"\x1b")
                 if proc.wait(timeout=5) != 0:
                     raise RuntimeError(f"picker exited {proc.returncode}")
