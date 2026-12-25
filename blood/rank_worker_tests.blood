@@ -87,11 +87,25 @@ test "parallel shards preserve global top hits and normalized candidates" {
             if i == 39999 { let _ = paths.push("café/Z") }
             else { let _ = paths.push("src/main") }
         }
+        let ch = std.sync.Channel.new<str>(1)
+        defer std.sync.Channel.release(ch)
+        rank_send_latest(ch, "new")
+        let (partial, newer) = rank_interruptible(paths, "old", [], ch)
+        assert partial.len() == 0
+        assert (newer ?? "") == "new"
         for query in ["main", "Z", "cafe", "!main", "absent"] {
             let expected = rank(paths, query)
-            let got = rank_parallel(paths, query, [])
+            let (got, next) = rank_interruptible(paths, query, [], ch)
+            assert next is .None
             assert got.len() == std.num.min(expected.len(), RANK_LIMIT)
             for i in 0..got.len() { assert got[i].index == expected[i].index }
         }
     }
+}
+
+test "query refinement excludes changes that can add candidates" {
+    assert can_refine("ma", "main")
+    assert !can_refine("!a", "!ab")
+    assert !can_refine("a$", "a$$b")
+    assert !can_refine("ma", "m")
 }
