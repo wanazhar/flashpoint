@@ -11,7 +11,7 @@ jobs:
           sudo apt-get install -y ripgrep clang
       - name: Install Blood 0.0.22
         run: |
-          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          curl --retry 3 --retry-max-time 45 -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
           sh install.sh --version 0.0.22
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - name: Run Blood checks, tests, build, and differential suites
