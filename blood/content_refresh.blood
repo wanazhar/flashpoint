@@ -45,6 +45,8 @@ priv fn publish_content_changes(root: std.bytes.Bytes, files: [std.bytes.Bytes],
         count += 1
         size += 1056u64 + files[i].len()
     }
+    if count == files.len && count == old.entries_len() && old.root_mtime == st.modified.ns.to_u64()
+        && write_delta(target, old, updates.view_of(), keep.view_of(), results, width) { return }
     updates.sort_unstable_by(|a: u64, b: u64| -> Ordering {
         std.bytes.cmp(files[a].view_of(), files[b].view_of())
     })
@@ -78,4 +80,5 @@ priv fn publish_content_changes(root: std.bytes.Bytes, files: [std.bytes.Bytes],
         cursor += 1
     }
     std.sys.Fs.write_atomic(target, out.view_of()) ?? return
+    clear_delta(target)
 }
