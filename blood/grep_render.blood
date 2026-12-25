@@ -29,7 +29,7 @@ priv fn append_line_bytes(mut out: std.bytes.Bytes, line: [u8]) {
     out.push_byte('\n')
 }
 
-priv fn append_replaced(mut out: std.bytes.Bytes, line: [u8], matches: [(u64, u64)], replacement: str) {
+priv fn append_replaced(mut out: std.bytes.Bytes, re: Regex, line: [u8], matches: [(u64, u64)], replacement: str) {
     let at: u64 = 0
     for (s, e) in matches {
         out.push_bytes(line[at..s])
@@ -38,12 +38,22 @@ priv fn append_replaced(mut out: std.bytes.Bytes, line: [u8], matches: [(u64, u6
         } else if replacement == "$0" {
             out.push_bytes(line[s..e])
         } else {
+            let caps: Vec<(u64, u64)> = captures_at(re, line, s, e)
             let rep: [u8] = std.bytes.of_str(replacement).view_of()
             let i: u64 = 0
             while i < rep.len {
                 if rep[i] == '$' && i + 1 < rep.len && ((rep[i + 1] >= '0' && rep[i + 1] <= '9')) {
-                    out.push_bytes(line[s..e])
-                    i += 2
+                    let num: u64 = 0u64
+                    let mut_j: u64 = i + 1u64
+                    while mut_j < rep.len && rep[mut_j] >= '0' && rep[mut_j] <= '9' {
+                        num = num * 10u64 + (rep[mut_j] - '0').to_u64()
+                        mut_j += 1u64
+                    }
+                    if num < caps.len() {
+                        let (cs, ce) = caps[num]
+                        out.push_bytes(line[cs..ce])
+                    }
+                    i = mut_j
                 } else {
                     out.push_byte(rep[i])
                     i += 1
@@ -55,9 +65,9 @@ priv fn append_replaced(mut out: std.bytes.Bytes, line: [u8], matches: [(u64, u6
     out.push_bytes(line[at..line.len])
 }
 
-priv fn replace_in_line(line: [u8], matches: [(u64, u64)], replacement: str) -> std.bytes.Bytes {
+priv fn replace_in_line(re: Regex, line: [u8], matches: [(u64, u64)], replacement: str) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
-    append_replaced(mut out, line, matches, replacement)
+    append_replaced(mut out, re, line, matches, replacement)
     out
 }
 
@@ -269,7 +279,7 @@ priv fn emit_file(o: GrepOpts, re: Regex, path: [u8], data: [u8], leading_sep: b
             let sep: u8 = if matched[ci] { ':' } else { '-' }
             let line_no: u64 = ci + 1
             if o.replace is .Some(rep) {
-                let replaced = replace_in_line(line, spans[ci], rep)
+                let replaced = replace_in_line(re, line, spans[ci], rep)
                 append_prefix(mut out, path, line_no, sep, show_path, show_line)
                 append_line_bytes(mut out, replaced.view_of())
             } else if o.vimgrep && matched[ci] && spans[ci].len() > 0 {

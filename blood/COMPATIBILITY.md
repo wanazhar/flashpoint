@@ -28,8 +28,8 @@
   and numeric classes. Malformed UTF-8 bytes do not match them. `\w`, `\b`,
   and `-w` remain byte-oriented and treat every byte at or above `0x80` as a
   word byte.
-- No capture groups or PCRE2 features. Both `$0` and `$1` expand to the whole
-  match.
+- Parenthesized groups capture numbered spans for `$N` replacement. Lookarounds,
+  backreferences, named groups, and other PCRE2 features are not implemented.
 
 Quantified regexes use iterative suffix matching with work proportional to
 token count times subject length and linear temporary storage in subject
