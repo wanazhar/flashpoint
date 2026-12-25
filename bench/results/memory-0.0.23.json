@@ -1,0 +1,18 @@
+{
+  "paths": 100000,
+  "root": "/usr/include",
+  "filter": {
+    "peak_rss_kib": 11200,
+    "heap_total_bytes": 11628867,
+    "peak_heap_bytes": 7749744,
+    "allocation_calls": 94,
+    "output_bytes": 1788890
+  },
+  "grep": {
+    "peak_rss_kib": 8768,
+    "heap_total_bytes": 27513018,
+    "peak_heap_bytes": 2213760,
+    "allocation_calls": 6529,
+    "output_bytes": 283609
+  }
+}
