@@ -62,7 +62,9 @@ fpt --completions SHELL    emit bash, zsh, fish, or PowerShell completions
     changes to child directories or multiple dirty directories trigger a full walk.
     Creating a root `.git/info/exclude` also invalidates a previously fresh index.
   - Literal `--grep` uses a trigram Bloom content index, built by `--index` or
-    lazily on first use.
+    lazily on first use. Grep rebuilds missing or stale records while scanning
+    and atomically publishes the updated snapshot. Older FPTCTX03 files are
+    discarded on next use because FPTCTX04 also checks the inode.
   - Warm repeat searches use validated filter and grep result caches keyed by
     file identity and invocation. Grep also checks the complete ordered file
     list against the fresh path index after other searches rebuild it.
@@ -133,7 +135,7 @@ Measured on Linux aarch64, 2 vCPU, under a loaded shared host. See
 | `grep_json.blood` | JSON records and summary statistics |
 | `grep_cache.blood` | validated repeated grep result cache |
 | `filter_cache.blood` | filter cache plus eviction/pruning helpers |
-| `content_index.blood` | trigram Bloom content index |
+| `content_index.blood` / `content_refresh.blood` | trigram Bloom index and atomic updates |
 | `path_index.blood` / `path_refresh.blood` | mmap path index, freshness stamps and incremental refresh |
 | `daemon.blood` | socket server/client and polling refresh |
 | `git_status.blood` | native git index/worktree annotations |
