@@ -74,7 +74,14 @@ pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
     let state = PickerState.new(move paths)
     state.show_preview = true
     let frecency = FrecencyStore.load_for(opts.root)
-    let boosts: Vec<u64> = if frecency.scores.len() == 0 { [] } else { frecency.boosts(state.paths) }
+    let boosts: Vec<u64> = frecency.boosts(state.paths)
+    if boosts.len() < state.paths.len() {
+        let old_len: u64 = boosts.len()
+        for _ in old_len..state.paths.len() { boosts.push(0u64) }
+    }
+    let git_paths = all_path_bytes(state.paths)
+    let statuses = git_annotations(opts.root, git_paths.view_of())
+    for i in 0..statuses.len() { boosts[i] = boosts[i] + git_status_boost(statuses[i]) }
     if boosts.len() > 0 { state.apply_rank("", picker_top(state.paths, "", boosts.view_of())) }
 
     let h = terminal.TerminalHost.open() catch { std.sys.IoError { .. } => return 2 }

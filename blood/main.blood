@@ -39,6 +39,7 @@ pub struct Options {
     no_index: bool = false,
     index_local: bool = false,
     git_status: bool = false,
+    status_filter: str = "",
 }
 
 @derive(cli.Command)
@@ -71,6 +72,8 @@ priv struct Cli {
     @cli.Command(alias: "index-stats", help: "show path index freshness and size for ROOT") info: bool,
     @cli.Command(help: "run the resident path-search daemon for ROOT") serve: bool,
     @cli.Command(help: "annotate path results with git state") git_status: bool,
+    @cli.Command(value_name: "STATUS", help: "filter by git status: changed, modified, staged, untracked, deleted, clean") status: Option<str>,
+    @cli.Command(help: "shortcut for --status changed") changed: bool,
     @cli.Command(positional: true, value_name: "ARG", help: "PATTERN for search, or ROOT for --list") args: Vec<cli.RawOperand>,
 }
 
@@ -133,6 +136,13 @@ pub fn parse_args_bytes(raw_args: [std.bytes.Bytes]) -> Options fails { Fault } 
     o.no_index = c.no_index
     o.index_local = c.index_local
     o.git_status = c.git_status
+    if c.changed { o.status_filter = "changed" }
+    if c.status is .Some(status) {
+        if !(status == "changed" || status == "modified" || status == "staged" || status == "untracked" || status == "deleted" || status == "clean") {
+            fail Fault.Usage { message: "fpt: unknown git status '$status'; supports changed, modified, staged, untracked, deleted, clean" }
+        }
+        o.status_filter = status
+    }
     o.walk.hidden = c.hidden
     o.walk.no_ignore = c.no_ignore
     o.walk.max_depth = c.max_depth
@@ -274,10 +284,45 @@ priv fn cache_root(opts: Options) -> str needs { std.sys.Env } {
     filter_cache_base()
 }
 
+priv fn status_matches(status: GitStatus, filter: str) -> bool {
+    if filter == "" { return true }
+    if filter == "changed" { return !(status is GitStatus.None) && !(status is GitStatus.Ignored) }
+    if filter == "modified" { return (status is GitStatus.Modified) || (status is GitStatus.ModifiedStaged) }
+    if filter == "staged" { return (status is GitStatus.Staged) || (status is GitStatus.ModifiedStaged) }
+    if filter == "untracked" { return status is GitStatus.Untracked }
+    if filter == "deleted" { return status is GitStatus.Deleted }
+    if filter == "clean" { return status is GitStatus.None }
+    false
+}
+
+priv fn git_status_boost(status: GitStatus) -> u64 {
+    if (status is GitStatus.Modified) || (status is GitStatus.ModifiedStaged) || (status is GitStatus.Staged) || (status is GitStatus.Deleted) || (status is GitStatus.TypeChange) { return 2000u64 }
+    if (status is GitStatus.Untracked) || (status is GitStatus.Renamed) || (status is GitStatus.Copied) { return 1000u64 }
+    0u64
+}
+
+priv fn all_path_bytes(paths: Paths) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = Vec.with_capacity(paths.len())
+    for i in 0..paths.len() { out.push(std.bytes.Bytes.from_vec(paths.get(i).to_vec())) }
+    out
+}
+
+priv fn apply_status_filter(opts: Options, paths: Paths, hits: [Ranked], statuses: [GitStatus]) -> Vec<Ranked> {
+    let out: Vec<Ranked> = Vec.with_capacity(hits.len())
+    if opts.status_filter.len == 0 {
+        for hit in hits { out.push(hit) }
+        return out
+    }
+    for hit in hits {
+        if hit.index < statuses.len && status_matches(statuses[hit.index], opts.status_filter) { out.push(hit) }
+    }
+    out
+}
+
 priv fn search_paths(opts: Options, query: str, mut out: std.bytes.Bytes) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc }
 {
-    if can_use_path_cache(opts) {
+    if can_use_path_cache(opts) && opts.status_filter.len == 0 {
         if daemon_query(opts.root, query, daemon_cache_base()) is .Some(remote) {
             let hits: Vec<Ranked> = Vec.with_capacity(remote.len())
             for i in 0..remote.len() { hits.push(Ranked { index: i, score: 0 }) }
@@ -296,9 +341,28 @@ priv fn search_paths(opts: Options, query: str, mut out: std.bytes.Bytes) -> u8
         collect(opts.root, opts.walk, false)
     }
     let frecency = FrecencyStore.load_for(opts.root)
-    let hits = rank_boosted(paths, query, frecency.boosts(paths))
+    let all_statuses: Vec<GitStatus> = if opts.git_status || opts.status_filter.len > 0 {
+        let all = all_path_bytes(paths)
+        git_annotations(opts.root, all.view_of())
+    } else { [] }
+    let mut_boosts: Vec<u64> = frecency.boosts(paths)
+    if all_statuses.len() > 0 {
+        if mut_boosts.len() < paths.len() {
+            let old_len = mut_boosts.len()
+            for _ in old_len..paths.len() { mut_boosts.push(0u64) }
+        }
+        for i in 0..all_statuses.len() { mut_boosts[i] = mut_boosts[i] + git_status_boost(all_statuses[i]) }
+    }
+    let all_hits = rank_boosted(paths, query, mut_boosts.view_of())
+    let hits = apply_status_filter(opts, paths, all_hits.view_of(), all_statuses.view_of())
+    let statuses: Vec<GitStatus> = if opts.git_status {
+        let out_status: Vec<GitStatus> = Vec.with_capacity(hits.len())
+        for hit in hits {
+            if hit.index < all_statuses.len() { out_status.push(all_statuses[hit.index]) } else { out_status.push(.None) }
+        }
+        out_status
+    } else { [] }
     let found: bool = hits.len() > 0
-    let statuses: Vec<GitStatus> = if opts.git_status { git_annotations(opts.root, hit_paths(paths, hits.view_of())) } else { Vec.new() }
     out.push_bytes(render_ranked(paths, hits.view_of(), statuses.view_of(), opts.json_lines, opts.null).view_of())
     if found { 0 } else { 1 }
 }
