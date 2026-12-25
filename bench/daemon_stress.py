@@ -22,12 +22,14 @@ def exact(conn, n):
     return bytes(data)
 
 
-def query(sock, pattern):
+def query(sock, pattern, delay=0):
     with socket.socket(socket.AF_UNIX) as conn:
         conn.settimeout(10)
         conn.connect(str(sock))
         frame = len(pattern).to_bytes(8, "little") + pattern
         conn.sendall(frame[:3])
+        if delay:
+            time.sleep(delay)
         conn.sendall(frame[3:])
         size = int.from_bytes(exact(conn, 8), "little")
         if size > 1024 * 1024:
@@ -65,6 +67,9 @@ def run(binary, base, rounds):
             else:
                 raise TimeoutError("daemon did not answer")
 
+            # Ensure the server waits for a partial header even when no more
+            # bytes are immediately readable after accept.
+            assert query(sock, b"item", delay=0.1) == sorted(names)
             with concurrent.futures.ThreadPoolExecutor(8) as pool:
                 for i in range(rounds):
                     added = root / "item-extra.rs"
