@@ -9,3 +9,4 @@ blood build --release --opt 3 --lto thin -o fpt
 cd ..
 python3 bench/grep_diff.py --blood blood/fpt
 python3 bench/picker_pty.py --blood blood/fpt
+python3 bench/cache_stress.py --blood blood/fpt --steps 20

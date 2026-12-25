@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Replay seeded mutations against ripgrep with an isolated, persistent fpt cache."""
+
+import argparse
+import concurrent.futures
+import os
+import random
+import subprocess
+import tempfile
+from pathlib import Path
+
+
+def check(binary, root, env, pattern):
+    def run(cmd):
+        result = subprocess.run(cmd, env=env, cwd=root, stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=15)
+        if result.returncode not in (0, 1):
+            raise RuntimeError((cmd, result.returncode, result.stderr))
+        return result.returncode, sorted(result.stdout.splitlines())
+
+    expected = run(["rg", "--no-config", "--with-filename", pattern, "."])
+    expected = expected[0], sorted(line.removeprefix(b"./") for line in expected[1])
+    for flags in ([], ["--no-cache"]):
+        got = run([binary, "--grep", *flags, pattern, "."])
+        if got != expected:
+            raise AssertionError((pattern, flags, expected, got))
+
+
+def exercise(binary, tmp, seed, steps):
+    rng = random.Random(seed)
+    root, cache = tmp / "tree", tmp / "cache"
+    (root / "sub").mkdir(parents=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FPT_")}
+    env.update(HOME=str(tmp), XDG_CACHE_HOME=str(cache))
+    files = [root / name for name in ("a", "b", "sub/a", "sub/b", os.fsdecode(b"sub/raw-\xff"))]
+    for path in files:
+        path.write_bytes(b"needle\n")
+    patterns = ("needle", "absent", "n[e]+dle")
+    for pattern in patterns:
+        check(binary, root, env, pattern)
+    for step in range(steps):
+        path = rng.choice(files)
+        op = rng.choice(("write", "remove", "replace", "rename", "ignore", "truncate"))
+        if op == "write":
+            path.write_bytes(rng.choice((b"needle\n", b"absent\n", b"")))
+        elif op == "remove":
+            path.unlink(missing_ok=True)
+        elif op == "replace":
+            (tmp / "new").write_bytes(rng.choice((b"needle\n", b"absent\n")))
+            (tmp / "new").replace(path)
+        elif op == "rename" and path.exists():
+            path.replace(rng.choice(files))
+        elif op == "ignore":
+            (root / ".ignore").write_text(rng.choice(("a\n", "b\n", "sub/\n", "")))
+        elif op == "truncate":
+            entries = sorted(p for p in (cache / "fpt").glob("*/*") if p.is_file())
+            if entries:
+                entry = rng.choice(entries)
+                entry.write_bytes(entry.read_bytes()[:rng.randrange(0, 17)])
+        try:
+            # A different pattern can refresh shared indexes before a cached repeat.
+            for pattern in rng.sample(patterns, len(patterns)):
+                check(binary, root, env, pattern)
+        except Exception as exc:
+            raise RuntimeError(f"{seed=} {step=} {op=} {path=}") from exc
+
+    # Race cold cache publication on a fixed tree with independent readers.
+    for p in (cache / "fpt").glob("*/*"):
+        if p.is_file():
+            p.unlink()
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda pat: check(binary, root, env, pat), patterns * 4))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--blood", type=Path, required=True)
+    parser.add_argument("--seed", type=int, default=104729)
+    parser.add_argument("--steps", type=int, default=50)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as directory:
+        exercise(args.blood.resolve(), Path(directory), args.seed, args.steps)
+    print(f"PASS seed={args.seed} steps={args.steps}")
