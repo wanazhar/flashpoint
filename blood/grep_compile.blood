@@ -139,10 +139,12 @@ priv fn parse_token(pattern: str, at: u64, literal: bool) -> (Tok, u64) {
         else if q == '{' {
             let j: u64 = i + 1
             let lo: u64 = 0u64
-            let hi: u64 = u64.MAX
             let has_lo: bool = false
             while j < n && pattern.byte(j) >= '0' && pattern.byte(j) <= '9' {
-                lo = lo * 10u64 + (pattern.byte(j) - 48u8).to_u64()
+                let digit = (pattern.byte(j) - 48u8).to_u64()
+                // No subject can contain more than MAX bytes. Saturation
+                // keeps an oversized count unsatisfiable without overflow.
+                lo = if lo > (u64.MAX - digit) / 10u64 { u64.MAX } else { lo * 10u64 + digit }
                 has_lo = true
                 j += 1
             }
