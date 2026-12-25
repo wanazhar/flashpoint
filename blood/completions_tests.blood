@@ -1,0 +1,22 @@
+namespace fpt
+
+test "completion scripts cover implemented modes only" {
+    for shell in ["bash", "zsh", "fish"] {
+        let .Some(script) = completion_script(shell) else {
+            assert false
+            return
+        }
+        if shell == "fish" {
+            assert script.contains("-l filter")
+            assert script.contains("-l grep")
+            assert script.contains("-l no-cache")
+        } else {
+            assert script.contains("--filter")
+            assert script.contains("--grep")
+            assert script.contains("--no-cache")
+        }
+        assert !script.contains("--serve")
+        assert !script.contains("--fuzzy-grep")
+    }
+    assert completion_script("powershell") is .None
+}

@@ -1,0 +1,57 @@
+/// Shell completion scripts for the implemented Flashpoint CLI.
+namespace fpt
+
+priv const BASH_COMPLETION: str = "_fpt() {
+    local cur prev
+    COMPREPLY=()
+    cur=\"$${COMP_WORDS[COMP_CWORD]}\"
+    prev=\"$${COMP_WORDS[COMP_CWORD-1]}\"
+    case \"$$prev\" in
+        --completions) COMPREPLY=( $(compgen -W \"bash zsh fish\" -- \"$$cur\") ); return ;;
+        --filter|--grep|--max-depth|--extension|--exclude|--glob|--and-glob|--no-glob) return ;;
+        -d|-e|-E|-g) return ;;
+    esac
+    if [[ \"$$cur\" == -* ]]; then
+        COMPREPLY=( $(compgen -W \"--help --version --list --files --filter --grep --stdin --no-index --no-cache --hidden --no-ignore --max-depth --extension --exclude --glob --and-glob --no-glob --null --json-lines --completions -H -I -0 -d -e -E -g\" -- \"$$cur\") )
+        return
+    fi
+    COMPREPLY=( $(compgen -f \"$$cur\") $(compgen -d \"$$cur\") )
+}
+complete -F _fpt fpt
+"
+
+priv const ZSH_COMPLETION: str = "#compdef fpt
+_arguments -S '(-h --help)'{-h,--help}'[print help]' '(-V --version)'{-V,--version}'[print version]' '--list[list files under a root]:root:_files -/' '--files[alias for --list]:root:_files -/' '--filter[fuzzy filter]:pattern:' '--grep[search file contents]:pattern:' '--stdin[read candidates from stdin]' '--no-index[always walk the filesystem]' '--no-cache[disable result caches]' '(-H --hidden)'{-H,--hidden}'[include hidden files]' '(-I --no-ignore)'{-I,--no-ignore}'[ignore ignore files]' '(-d --max-depth)'{-d,--max-depth}'[maximum depth]:depth:' '(-e --extension)'{-e,--extension}'[extension]:extension:' '(-E --exclude)'{-E,--exclude}'[exclusion glob]:glob:' '(-g --glob)'{-g,--glob}'[inclusion glob]:glob:' '--and-glob[additional inclusion glob]:glob:' '--no-glob[additional exclusion glob]:glob:' '(-0 --null)'{-0,--null}'[NUL-separated output]' '--json-lines[JSON lines output]' '--completions[print shell completions]:shell:(bash zsh fish)' '*::path:_files'
+"
+
+priv const FISH_COMPLETION: str = "complete -c fpt -s h -l help -d 'print help'
+complete -c fpt -s V -l version -d 'print version'
+complete -c fpt -l list -d 'list files under a root'
+complete -c fpt -l files -d 'alias for --list'
+complete -c fpt -l filter -d 'fuzzy filter'
+complete -c fpt -l grep -d 'search file contents'
+complete -c fpt -l stdin -d 'read candidates from stdin'
+complete -c fpt -l no-index -d 'always walk the filesystem'
+complete -c fpt -l no-cache -d 'disable result caches'
+complete -c fpt -s H -l hidden -d 'include hidden files'
+complete -c fpt -s I -l no-ignore -d 'ignore ignore files'
+complete -c fpt -s d -l max-depth -d 'maximum depth'
+complete -c fpt -s e -l extension -d 'extension'
+complete -c fpt -s E -l exclude -d 'exclusion glob'
+complete -c fpt -s g -l glob -d 'inclusion glob'
+complete -c fpt -l and-glob -d 'additional inclusion glob'
+complete -c fpt -l no-glob -d 'additional exclusion glob'
+complete -c fpt -s 0 -l null -d 'NUL-separated output'
+complete -c fpt -l json-lines -d 'JSON lines output'
+complete -c fpt -l completions -d 'print shell completions' -xa 'bash zsh fish'
+complete -c fpt -f
+"
+
+pub fn completion_script(shell: str) -> Option<str> {
+    match shell {
+        "bash" => .Some(BASH_COMPLETION.clone()),
+        "zsh" => .Some(ZSH_COMPLETION.clone()),
+        "fish" => .Some(FISH_COMPLETION.clone()),
+        _ => .None,
+    }
+}

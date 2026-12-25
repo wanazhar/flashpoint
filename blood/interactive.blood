@@ -59,9 +59,12 @@ pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
     let command_ch = std.sync.Channel.new<str>(1)
     let status = 0
     let worker_paths = state.paths.clone()
+    let frecency = FrecencyStore.load_for(opts.root)
+    let boosts = frecency.boosts(state.paths)
+    state.apply_rank("", rank_boosted(state.paths, "", boosts.view_of()))
     scope {
         let worker = fork {
-            rank_worker(worker_paths, command_ch, result_ch.sink(), waker)
+            rank_worker(worker_paths, boosts.view_of(), command_ch, result_ch.sink(), waker)
         }
         let h = tui.open_host(config)
         if !h.is_tty() {
@@ -124,6 +127,7 @@ pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
     std.sync.Channel.release(result_ch)
     if status != 0 { return 2 }
     if state.status() is PickerStatus.Cancelled { return 0 }
+    frecency.record_and_save(state.accepted())
     for path in state.accepted() {
         out.push_bytes(path.view_of())
         out.push_byte(if opts.null { 0u8 } else { '\n' })

@@ -105,11 +105,27 @@ priv fn score_term(mut m: fuzzy.Matcher, term: CompiledTerm, path: [u8]) -> Opti
 }
 
 /// Score descending, then source order for stdin and unsigned path bytes for walks.
-/// An actually empty query preserves source order without invoking the scorer.
+/// An actually empty query preserves source order only when every boost is zero.
 pub fn rank(paths: Paths, query: str) -> Vec<fuzzy.Ranked> {
+    rank_boosted(paths, query, [])
+}
+
+pub fn rank_boosted(paths: Paths, query: str, boosts: [u64]) -> Vec<fuzzy.Ranked> {
     let out: Vec<fuzzy.Ranked> = []
     if query.len == 0 {
-        for i in 0..paths.len() { out.push(fuzzy.Ranked { index: i, score: 0 }) }
+        let any_boost: bool = false
+        for boost in boosts { if boost > 0 { any_boost = true; break } }
+        for i in 0..paths.len() {
+            let score: i64 = if i < boosts.len { boosts[i].to_i64() } else { 0 }
+            out.push(fuzzy.Ranked { index: i, score })
+        }
+        if any_boost {
+            out.sort_unstable_by(|a: fuzzy.Ranked, b: fuzzy.Ranked| -> Ordering {
+                if a.score != b.score { return b.score.cmp(a.score) }
+                if paths.index_tie_break() { return a.index.cmp(b.index) }
+                std.bytes.cmp(paths.get(a.index), paths.get(b.index))
+            })
+        }
         return out
     }
     let terms: Vec<CompiledTerm> = compile_terms(query)
@@ -129,7 +145,10 @@ pub fn rank(paths: Paths, query: str) -> Vec<fuzzy.Ranked> {
                 break
             }
         }
-        if keep { out.push(fuzzy.Ranked { index: i, score }) }
+        if keep {
+            if i < boosts.len { score += boosts[i].to_i64() }
+            out.push(fuzzy.Ranked { index: i, score })
+        }
     }
     out.sort_unstable_by(|a: fuzzy.Ranked, b: fuzzy.Ranked| -> Ordering {
         if a.score != b.score { return b.score.cmp(a.score) }

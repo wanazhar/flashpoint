@@ -70,6 +70,16 @@ test "nucleo escaped markers stay literal" {
     assert rank(p, "docs\\ manual").len() == 1
 }
 
+test "boosts reorder empty queries without changing zero boost order" {
+    let p = arena(["a", "b", "c"])
+    let hits = rank_boosted(p, "", [0, 0, 160])
+    assert hits.len() == 3
+    assert hits[0].index == 2
+    assert hits[0].score == 160
+    assert rank_boosted(p, "", []).len() == 3
+    assert rank_boosted(p, "", [])[0].index == 0
+}
+
 test "no match yields no hits" {
     assert rank(arena(["src/main.rs"]), "zzz").is_empty()
 }

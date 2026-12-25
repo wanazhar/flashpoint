@@ -1,0 +1,122 @@
+namespace fpt
+
+priv fn frecency_test_bytes(raw: [u8]) -> std.bytes.Bytes {
+    std.bytes.Bytes.from_vec(raw.to_vec())
+}
+
+test "frecency empty load returns source aligned zero boosts" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "/cache")
+        let store = FrecencyStore.load_for(frecency_test_bytes(b"/project"))
+        let paths = Paths.new()
+        let _ = paths.push(b"a.rs")
+        let _ = paths.push(b"raw-\xff\nname")
+        assert store.boosts(paths) == [0u64, 0u64]
+        assert Paths.new().len() == 0
+        assert FrecencyStore.load_for(frecency_test_bytes(b"/project")).boosts(Paths.new()).len() == 0
+    }
+}
+
+test "frecency records persist and reload" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "/cache")
+        let store = FrecencyStore.load_for(frecency_test_bytes(b"/project"))
+        store.record_and_save([frecency_test_bytes(b"a.rs"), frecency_test_bytes(b"b.rs")])
+        let paths = Paths.new()
+        let _ = paths.push(b"a.rs")
+        let _ = paths.push(b"missing.rs")
+        let _ = paths.push(b"b.rs")
+        assert store.boosts(paths) == [16u64, 0u64, 16u64]
+        let reloaded = FrecencyStore.load_for(frecency_test_bytes(b"/project"))
+        assert reloaded.boosts(paths) == [16u64, 0u64, 16u64]
+        assert std.sys.Fs.list("/cache/fpt/frecency-v1")?.len() == 1
+    }
+}
+
+test "frecency raw invalid UTF-8 and newline paths survive persistence" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "/cache")
+        let root = frecency_test_bytes(b"/root-\xff")
+        let store = FrecencyStore.load_for(root)
+        store.record_and_save([frecency_test_bytes(b"raw-\xff\nname\0tail")])
+        let disk = std.sys.Fs.read(store.file)?
+        assert std.bytes.find_byte(disk.view_of(), 0, disk.len(), 0xff) == disk.len()
+        let paths = Paths.new()
+        let _ = paths.push(b"raw-\xff\nname\0tail")
+        let _ = paths.push(b"raw-\xff")
+        assert store.boosts(paths) == [16u64, 0u64]
+        let reloaded = FrecencyStore.load_for(frecency_test_bytes(b"/root-\xff"))
+        assert reloaded.boosts(paths) == [16u64, 0u64]
+    }
+}
+
+test "frecency duplicate acceptance increments in order and score is bounded" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "/cache")
+        let store = FrecencyStore.load_for(frecency_test_bytes(b"/project"))
+        store.record_and_save([
+            frecency_test_bytes(b"a.rs"),
+            frecency_test_bytes(b"b.rs"),
+            frecency_test_bytes(b"a.rs"),
+        ])
+        let paths = Paths.new()
+        let _ = paths.push(b"a.rs")
+        let _ = paths.push(b"b.rs")
+        assert store.boosts(paths) == [32u64, 16u64]
+        let repeated: Vec<std.bytes.Bytes> = Vec.new()
+        for _ in 0..12 { repeated.push(frecency_test_bytes(b"a.rs")) }
+        store.record_and_save(repeated.view_of())
+        assert store.boosts(paths) == [160u64, 16u64]
+        let reloaded = FrecencyStore.load_for(frecency_test_bytes(b"/project"))
+        assert reloaded.boosts(paths) == [160u64, 16u64]
+    }
+}
+
+test "frecency cap evicts the lowest score entry" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "/cache")
+        let store = FrecencyStore.load_for(frecency_test_bytes(b"/project"))
+        let accepted: Vec<std.bytes.Bytes> = Vec.with_capacity(FRECENCY_MAX_ENTRIES)
+        for i in 0..FRECENCY_MAX_ENTRIES {
+            accepted.push(std.bytes.Bytes.from_vec(std.bytes.of_str("p-$i")))
+        }
+        store.record_and_save(accepted.view_of())
+        store.record_and_save([frecency_test_bytes(b"p-0")])
+        store.record_and_save([frecency_test_bytes(b"new")])
+        let paths = Paths.new()
+        let _ = paths.push(b"p-0")
+        let _ = paths.push(b"p-1")
+        let _ = paths.push(b"new")
+        let _ = paths.push(b"p-2")
+        assert store.boosts(paths) == [32u64, 0u64, 16u64, 16u64]
+        let reloaded = FrecencyStore.load_for(frecency_test_bytes(b"/project"))
+        assert reloaded.boosts(paths) == [32u64, 0u64, 16u64, 16u64]
+    }
+}
+
+test "frecency malformed file starts empty" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "/cache")
+        let store = FrecencyStore.load_for(frecency_test_bytes(b"/project"))
+        store.record_and_save([frecency_test_bytes(b"a.rs")])
+        std.sys.Fs.write(store.file, b"YS5ycw== 1\nbroken\n")?
+        let reloaded = FrecencyStore.load_for(frecency_test_bytes(b"/project"))
+        let paths = Paths.new()
+        let _ = paths.push(b"a.rs")
+        assert reloaded.boosts(paths) == [0u64]
+    }
+}
+
+test "frecency canonical root uses home cache fallback" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Fs.make_dir_all("/project")?
+        let store = FrecencyStore.load_for(frecency_test_bytes(b"/project/../project"))
+        store.record_and_save([frecency_test_bytes(b"a.rs")])
+        assert std.sys.Fs.stat("/home/test/.cache/fpt/frecency-v1")?.kind is std.sys.FileKind.Dir
+        let alias = FrecencyStore.load_for(frecency_test_bytes(b"/project/./"))
+        let paths = Paths.new()
+        let _ = paths.push(b"a.rs")
+        assert alias.boosts(paths) == [16u64]
+    }
+}

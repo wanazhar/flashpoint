@@ -15,6 +15,7 @@ pub struct PickerState {
     paths: Paths,
     query: str,
     hits: Vec<fuzzy.Ranked>,
+    boosts: Vec<u64> = [],
     selected: u64,
     checked: Vec<u64>,
     pub show_preview: bool = false,
@@ -24,14 +25,14 @@ pub struct PickerState {
     status: PickerStatus = .Running,
 }
 
-priv fn picker_rank(paths: Paths, query: str) -> Vec<fuzzy.Ranked> {
-    let hits = rank(paths, query)
+priv fn picker_rank(paths: Paths, query: str, boosts: [u64]) -> Vec<fuzzy.Ranked> {
+    let hits = rank_boosted(paths, query, boosts)
     if hits.len() > PICKER_HIT_CAP { hits.truncate(PICKER_HIT_CAP) }
     hits
 }
 
 pub fn PickerState.new(move paths: Paths) -> PickerState {
-    let hits = picker_rank(paths, "")
+    let hits = picker_rank(paths, "", [])
     PickerState { paths, query: "", hits, selected: 0, checked: [], accepted: [] }
 }
 

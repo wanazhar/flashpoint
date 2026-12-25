@@ -18,6 +18,7 @@ pub enum RunMode {
     List,
     Filter { query: str },
     Search { query: str },
+    Completions { shell: str },
 }
 
 pub struct Options {
@@ -36,6 +37,7 @@ priv struct Cli {
     @cli.Command(alias: "files", help: "list every searchable file under ROOT") list: bool,
     @cli.Command(value_name: "PATTERN", help: "filter candidates from stdin, or search the cwd on a TTY") filter: Option<str>,
     @cli.Command(value_name: "PATTERN", help: "search file contents with ripgrep-compatible options") grep: Option<str>,
+    @cli.Command(value_name: "SHELL", help: "print shell completions (bash, zsh, or fish)") completions: Option<str>,
     @cli.Command(help: "force filter mode to read candidates from stdin") stdin: bool,
     @cli.Command(help: "always walk instead of using an index (the only mode currently rewritten)") no_index: bool,
     @cli.Command(short: "H", help: "include hidden files and directories") hidden: bool,
@@ -97,6 +99,9 @@ pub fn parse_args_bytes(raw_args: [std.bytes.Bytes]) -> Options fails { Fault } 
     if c.filter.is_some() && c.args.len() > 0 {
         fail Fault.Usage { message: "fpt: --filter takes its pattern as the option value" }
     }
+    if c.completions.is_some() && (c.list || c.filter.is_some() || c.args.len() > 0) {
+        fail Fault.Usage { message: "fpt: --completions cannot be combined with another mode" }
+    }
 
     let o = Options {}
     o.root = std.bytes.Bytes.from_vec(std.bytes.of_str("."))
@@ -131,7 +136,9 @@ pub fn parse_args_bytes(raw_args: [std.bytes.Bytes]) -> Options fails { Fault } 
         o.walk.includes.push(pattern.clone())
     }
 
-    if c.list {
+    if c.completions is .Some(shell) {
+        o.mode = .Completions { shell }
+    } else if c.list {
         o.mode = .List
         if c.args.len() == 1 {
             o.root = std.bytes.Bytes.from_vec(c.args[0].path.view_of().to_vec())
@@ -198,6 +205,13 @@ priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
     fails { Fault, std.sys.IoError }
 {
     match opts.mode {
+        RunMode.Completions { shell } => {
+            let .Some(script) = completion_script(shell) else {
+                fail Fault.Usage { message: "fpt: unsupported shell '$shell'; expected bash, zsh, or fish" }
+            }
+            out.push_str(script)
+            0
+        },
         RunMode.List => {
             if opts.root_given {
                 let st: std.sys.Stat = try {
@@ -215,7 +229,8 @@ priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
         },
         RunMode.Search { query } => {
             let paths = collect(opts.root, opts.walk, false)
-            let hits = rank(paths, query)
+            let frecency = FrecencyStore.load_for(opts.root)
+            let hits = rank_boosted(paths, query, frecency.boosts(paths))
             let found: bool = hits.len() > 0
             out.push_bytes(render_ranked(paths, hits.view_of(), opts.json_lines, opts.null).view_of())
             if found { 0 } else { 1 }

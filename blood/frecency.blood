@@ -1,0 +1,146 @@
+/// Per-root persistent path selection scores.
+namespace fpt
+
+priv const FRECENCY_MAX_ENTRIES: u64 = 1024
+priv const FRECENCY_MAX_SCORE: u64 = 10
+
+priv struct FrecencyRecord {
+    path: Vec<u8>,
+    score: u64,
+}
+
+/// A bounded frecency cache and its atomic persistence destination.
+pub struct FrecencyStore {
+    directory: str,
+    file: str,
+    scores: Map<Vec<u8>, u64>,
+}
+
+priv fn frecency_root_key(root: std.bytes.Bytes) -> std.bytes.Bytes needs { std.sys.Fs } {
+    let text: Result<str, std.Malformed> = try { .Ok(root.to_str()?) } catch { e => .Err(e) }
+    let .Ok(text) = text else {
+        return std.bytes.Bytes.from_vec(root.view_of().to_vec())
+    }
+    let resolved: Result<str, std.sys.IoError> = try { .Ok(std.sys.Fs.resolve(text)?) } catch { e => .Err(e) }
+    match resolved {
+        .Ok(path) => std.bytes.Bytes.from_vec(std.bytes.of_str(path)),
+        .Err(_) => std.bytes.Bytes.from_vec(root.view_of().to_vec()),
+    }
+}
+
+priv fn frecency_cache_location(root: [u8]) -> (str, str) needs { std.sys.Env } {
+    let base = match std.sys.Env.var("XDG_CACHE_HOME") {
+        .Some(path) if !path.is_empty() => path,
+        _ => match std.sys.Env.var("HOME") {
+            .Some(home) if !home.is_empty() => std.path.join(home, ".cache"),
+            _ => return ("", ""),
+        },
+    }
+    let hasher = std.hash.Blake3.new()
+    hasher.update(root)
+    let directory = std.path.join(base, "fpt/frecency-v1")
+    let file = std.path.join(directory, std.enc.hex_32(hasher.finish()))
+    (directory, file)
+}
+
+priv fn frecency_parse_score(data: [u8]) -> Option<u64> {
+    if data.is_empty() { return .None }
+    let score: u64 = 0
+    for b in data {
+        if b < '0' || b > '9' { return .None }
+        score = score * 10 + (b - '0').to_u64()
+        if score > FRECENCY_MAX_SCORE { return .None }
+    }
+    if score == 0 { .None } else { .Some(score) }
+}
+
+priv fn frecency_parse_record(line: [u8]) -> Option<FrecencyRecord> {
+    let separator = std.bytes.find_byte(line, 0, line.len(), ' ')
+    if separator == line.len() { return .None }
+    let path = (try std.enc.base64_decode_vec(line[0..separator], std.enc.Base64.Standard)).ok()?
+    let .Some(score) = frecency_parse_score(line[separator + 1..line.len()]) else { return .None }
+    .Some(FrecencyRecord { path, score })
+}
+
+priv fn frecency_insert(mut scores: Map<Vec<u8>, u64>, move path: Vec<u8>, score: u64) {
+    if scores.len() >= FRECENCY_MAX_ENTRIES {
+        let values = scores.values_view()
+        let lowest: u64 = 0
+        for i in 1..values.len() {
+            if values[i] < values[lowest] { lowest = i }
+        }
+        let evicted = scores.keys_view()[lowest].clone()
+        let _ = scores.shift_remove(evicted)
+    }
+    scores.insert(move path, score)
+}
+
+priv fn frecency_parse(data: [u8], mut scores: Map<Vec<u8>, u64>) -> bool {
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.bytes.find_byte(data, at, data.len(), '\n')
+        let .Some(record) = frecency_parse_record(data[at..end]) else { return false }
+        let score = record.score
+        if scores.index_of_slice_opt(record.path.view_of()) is .Some(_) {
+            scores.insert(move record.path, score)
+        } else {
+            frecency_insert(mut scores, move record.path, score)
+        }
+        if end == data.len() { return true }
+        at = end + 1
+    }
+    true
+}
+
+/// Load the store for a canonicalized root, falling back to its raw bytes when
+/// resolution is unavailable. Missing and malformed caches start empty.
+pub fn FrecencyStore.load_for(root: std.bytes.Bytes) -> FrecencyStore needs { std.sys.Fs, std.sys.Env } {
+    let key = frecency_root_key(root)
+    let (directory, file) = frecency_cache_location(key.view_of())
+    let store = FrecencyStore { directory, file, scores: Map.new() }
+    if store.file.is_empty() { return store }
+    let data: Result<Vec<u8>, std.sys.IoError> = try { .Ok(std.sys.Fs.read(store.file)?) } catch { e => .Err(e) }
+    let .Ok(data) = data else { return store }
+    if !frecency_parse(data.view_of(), mut store.scores) { store.scores.clear() }
+    store
+}
+
+/// Return score boosts aligned with source path indices.
+pub fn FrecencyStore.boosts(store: FrecencyStore, paths: Paths) -> Vec<u64> {
+    let out = Vec.with_capacity<u64>(paths.len())
+    for i in 0..paths.len() {
+        let score = match store.scores.index_of_slice_opt(paths.get(i)) {
+            .Some(index) => store.scores.values_view()[index],
+            .None => 0,
+        }
+        out.push(std.num.min(score * 16, 160))
+    }
+    out
+}
+
+priv fn frecency_save(store: FrecencyStore) needs { std.sys.Fs } {
+    if store.file.is_empty() { return }
+    let out = std.bytes.Bytes.new()
+    for i in 0..store.scores.len() {
+        out.push_str(std.enc.base64_str(store.scores.keys_view()[i].view_of(), std.enc.Base64.Standard))
+        out.push_byte(' ')
+        out.push_u64(store.scores.values_view()[i])
+        out.push_byte('\n')
+    }
+    std.sys.Fs.make_dir_all(store.directory) ?? return
+    std.sys.Fs.write_atomic(store.file, out.view_of()) ?? return
+}
+
+/// Increment accepted paths in checked order, then publish the bounded store atomically.
+pub fn FrecencyStore.record_and_save(mut store: FrecencyStore, accepted: [std.bytes.Bytes]) needs { std.sys.Fs } {
+    for path in accepted {
+        let raw = path.view_of()
+        if store.scores.index_of_slice_opt(raw) is .Some(index) {
+            let values = store.scores.values_view_mut()
+            if values[index] < FRECENCY_MAX_SCORE { values[index] += 1 }
+        } else {
+            frecency_insert(mut store.scores, raw.to_vec(), 1)
+        }
+    }
+    frecency_save(store)
+}

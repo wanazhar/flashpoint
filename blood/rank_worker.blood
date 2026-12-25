@@ -19,14 +19,14 @@ pub fn rank_send_latest(ch: std.sync.Channel<str>, move query: str) {
 }
 
 /// Score complete queries in the background and wake the UI for every result.
-pub fn rank_worker(paths: Paths, commands: std.sync.Channel<str>, move results: std.sync.Sink<RankMsg>, waker: terminal.Waker)
+pub fn rank_worker(paths: Paths, boosts: [u64], commands: std.sync.Channel<str>, move results: std.sync.Sink<RankMsg>, waker: terminal.Waker)
     needs { terminal.TermWakeSys }
 {
     loop {
         let query: str = try { commands.recv()? } catch {
             std.sync.ChannelClosed {} => break,
         }
-        let hits = rank(paths, query)
+        let hits = rank_boosted(paths, query, boosts)
         match results.send(RankMsg.Ranked { query, hits }) {
             .Ok(()) => {
                 let _ = waker.wake()
