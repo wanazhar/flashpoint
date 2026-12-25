@@ -10,3 +10,5 @@ cd ..
 python3 bench/grep_diff.py --blood blood/fpt
 python3 bench/picker_pty.py --blood blood/fpt
 python3 bench/cache_stress.py --blood blood/fpt --steps 20
+python3 bench/scale_test.py
+python3 bench/scale.py --blood blood/fpt --sizes 100 --rounds 1 --grep-root bench/results > /dev/null

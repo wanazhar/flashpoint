@@ -20,8 +20,12 @@ Then from the repository root:
 ```sh
 python3 bench/grep_diff.py --blood blood/fpt
 python3 bench/picker_pty.py --blood blood/fpt
+python3 bench/cache_stress.py --blood blood/fpt --steps 50
 python3 bench/compete.py --blood blood/fpt --corpus bench/corpus/paths-1m.txt --grep-root /usr/include
 ```
+
+For release measurements, see `PERFORMANCE.md` for the edit workload and
+`bench/scale.py` for the optional 100K and 1M path fixtures.
 
 ## Source map
 
@@ -40,7 +44,8 @@ python3 bench/compete.py --blood blood/fpt --corpus bench/corpus/paths-1m.txt --
 | `grep_literal.blood` | Literal fast paths for whole files, context and spans |
 | `grep_json.blood` | JSON records and summary statistics |
 | `filter_cache.blood` / `grep_cache.blood` | Warm result caches and eviction |
-| `path_index.blood` / `content_index.blood` | Persistent mmap path index and trigram Bloom index |
+| `path_index.blood` / `path_refresh.blood` | Persistent mmap path index and shallow refresh |
+| `content_index.blood` / `content_refresh.blood` | Trigram Bloom index and incremental publication |
 | `daemon.blood` | Unix socket server/client and refresh polling |
 | `git_status.blood` | Native git index/worktree annotations |
 | `picker.blood`, `grid_picker.blood`, `interactive.blood`, `terminal.blood` | Interactive picker |

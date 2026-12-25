@@ -5,3 +5,4 @@
 .fpt.sock
 .cargo/config.toml
 .commandcode/
+/bench/__pycache__/
