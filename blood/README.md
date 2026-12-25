@@ -51,6 +51,10 @@ Differential checks use release Rust at `target/release/fpt`. The permanent R1 h
 
 The rewrite does not promise Nucleo-compatible scores or result order. Its general matcher uses Blood's fuzzy engine, whose scores differ for some case-folded queries. Nucleo Unicode normalization is not implemented, so non-ASCII matching can also differ. The current walker honors `.fdignore` but not `.rgignore`. Fast paths must preserve the matching set and exit status unless a deliberate semantic change is documented here.
 
+## Measurements
+
+Full Rust-vs-Blood measurements for throughput, memory, storage, binary size, and compile times are in [`PERFORMANCE.md`](PERFORMANCE.md).
+
 ## Performance target
 
 The primary workload is the R1 filter race over one million paths with `ini`, `src/main`, and `kernel`. The target is at least 10x geometric-mean speedup over release Rust, with no workload regressing more than 5%. Baseline artifacts and the attempt decision log live under `.git/info/blood-perf/` during development.
