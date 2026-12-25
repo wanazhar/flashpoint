@@ -83,6 +83,7 @@ fpt --completions SHELL    emit bash, zsh, fish, or PowerShell completions
 
 ### Daemon, picker, and git
 
+- `--mcp` runs a stdio MCP server exposing `find_files` and `grep`.
 - `--serve` serves ranked paths over a Unix socket from a validated snapshot
   index, refreshes stale directory stamps by polling, and falls back silently
   when no daemon is available.

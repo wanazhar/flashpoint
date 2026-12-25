@@ -25,6 +25,7 @@ pub enum RunMode {
     Forget,
     Stats,
     Serve,
+    Mcp,
 }
 
 pub struct Options {
@@ -71,6 +72,7 @@ priv struct Cli {
     @cli.Command(help: "delete the path index for ROOT (default: .)") forget: bool,
     @cli.Command(alias: "index-stats", help: "show path index freshness and size for ROOT") info: bool,
     @cli.Command(help: "run the resident path-search daemon for ROOT") serve: bool,
+    @cli.Command(help: "run a stdio MCP server") mcp: bool,
     @cli.Command(help: "annotate path results with git state") git_status: bool,
     @cli.Command(value_name: "STATUS", help: "filter by git status: changed, modified, staged, untracked, deleted, clean") status: Option<str>,
     @cli.Command(help: "shortcut for --status changed") changed: bool,
@@ -113,7 +115,7 @@ pub fn parse_args_bytes(raw_args: [std.bytes.Bytes]) -> Options fails { Fault } 
             .Error { .. } => Fault.Usage { message },
         },
     }
-    let mode_flags: u64 = (if c.list { 1 } else { 0 }) + (if c.filter.is_some() { 1 } else { 0 }) + (if c.fuzzy_grep.is_some() { 1 } else { 0 }) + (if c.completions.is_some() { 1 } else { 0 }) + (if c.init.is_some() { 1 } else { 0 }) + (if c.index { 1 } else { 0 }) + (if c.forget { 1 } else { 0 }) + (if c.info { 1 } else { 0 }) + (if c.serve { 1 } else { 0 })
+    let mode_flags: u64 = (if c.list { 1 } else { 0 }) + (if c.filter.is_some() { 1 } else { 0 }) + (if c.fuzzy_grep.is_some() { 1 } else { 0 }) + (if c.completions.is_some() { 1 } else { 0 }) + (if c.init.is_some() { 1 } else { 0 }) + (if c.index { 1 } else { 0 }) + (if c.forget { 1 } else { 0 }) + (if c.info { 1 } else { 0 }) + (if c.serve { 1 } else { 0 }) + (if c.mcp { 1 } else { 0 })
     if mode_flags > 1 {
         fail Fault.Usage { message: "fpt: choose only one mode (--list, --filter, --completions, --index, --forget, or --info)" }
     }
@@ -196,6 +198,8 @@ pub fn parse_args_bytes(raw_args: [std.bytes.Bytes]) -> Options fails { Fault } 
     } else if c.info {
         o.mode = .Stats
         if c.args.len() == 1 { o.root = std.bytes.Bytes.from_vec(c.args[0].path.view_of().to_vec()); o.root_given = true }
+    } else if c.mcp {
+        o.mode = .Mcp
     } else if c.serve {
         o.mode = .Serve
         if c.args.len() == 1 { o.root = std.bytes.Bytes.from_vec(c.args[0].path.view_of().to_vec()); o.root_given = true }
@@ -426,6 +430,7 @@ priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
             let _ = content_index_forget(opts.root)
             0
         },
+        RunMode.Mcp => { mcp_server(opts, mut out); return 0 }
         RunMode.Serve => return daemon_start(opts.root, daemon_cache_base(), index_cache_for(opts)),
         RunMode.Stats => {
             if index_info(opts.root, false, index_cache_for(opts)) is .Some(info) {
