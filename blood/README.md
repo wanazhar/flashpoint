@@ -61,6 +61,8 @@ fpt --completions SHELL    emit bash, zsh, fish, or PowerShell completions
   - A single changed directory can refresh its direct files. Ignore rules,
     changes to child directories or multiple dirty directories trigger a full walk.
     Creating a root `.git/info/exclude` also invalidates a previously fresh index.
+    Grep stores file identities observed before scanning and skips result
+    cache writes for incomplete reads.
   - Literal `--grep` uses a trigram Bloom content index, built by `--index` or
     lazily on first use. Grep rebuilds missing or stale records while scanning
     and atomically publishes the updated snapshot. Older FPTCTX03 files are
