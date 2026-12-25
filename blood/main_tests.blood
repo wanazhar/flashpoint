@@ -49,7 +49,7 @@ test "path rendering preserves delimiters and JSON shapes" {
     assert std.bytes.eq(render_all(paths, true, false).view_of(), b"{\"text\":\"a.rs\"}\n{\"text\":\"b.rs\"}\n")
 
     let hits = rank(paths, "a")
-    assert std.bytes.eq(render_ranked(paths, hits.view_of(), true, false).view_of(), b"{\"text\":\"a.rs\",\"git\":\"\"}\n")
+    assert std.bytes.eq(render_ranked(paths, hits.view_of(), [], true, false).view_of(), b"{\"text\":\"a.rs\",\"git\":\"\"}\n")
 }
 
 test "usage describes only implemented path modes" {

@@ -1,0 +1,33 @@
+namespace fpt
+
+test "porcelain parser handles every annotation and raw paths" {
+    let cases: Vec<(str, GitStatus)> = [
+        (" M", .Modified), ("M ", .Staged), ("MM", .ModifiedStaged),
+        (" D", .Deleted), ("D ", .Staged), ("R ", .Renamed),
+        ("C ", .Copied), ("??", .Untracked), ("!!", .Ignored),
+        ("UU", .Unmerged), ("T ", .TypeChange), ("  ", .None),
+    ]
+    for (xy, want) in cases {
+        let record = std.bytes.Bytes.new()
+        record.push_str(xy)
+        record.push_str(" ")
+        record.push_str("src/a-")
+        record.push_byte(0xffu8)
+        record.push_str(".rs\0")
+        let parsed = git_status_parse(record.view_of())
+        let key = std.bytes.of_str("src/a-")
+        key.push(0xffu8)
+        let suffix = std.bytes.of_str(".rs")
+        for b in suffix { key.push(b) }
+        let got = parsed.get_cloned(key)
+        assert got is .Some(value) && value == want
+        assert want.suffix().len() > 0 || want is GitStatus.None
+    }
+}
+
+test "rename source is not treated as a separate status" {
+    let parsed = git_status_parse(b"R  new.rs\0old.rs\0")
+    assert parsed.len() == 1
+    let renamed = parsed.get_cloned(b"new.rs".to_vec())
+    assert renamed is .Some(value) && value == GitStatus.Renamed
+}

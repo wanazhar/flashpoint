@@ -34,6 +34,7 @@ Also implemented:
 - Empty-query passthrough and source-dependent tie-breaking.
 - `-H`/`--hidden`, `-I`/`--no-ignore`, `-d`/`--max-depth`, `-e`/`--extension`, `-E`/`--exclude`, `-g`/`--glob`, `--and-glob`, and `--no-glob`.
 - `-0`/`--null`, `--json-lines`, `--no-index`, `--no-cache`, `--help`, and `--version`.
+- Git status annotations from one raw-byte `git status --porcelain=v1 -z` subprocess per search (`M`, `S`, `MS`, `D`, `R`, `C`, `?`, `I`, `U`, `T`).
 - Interactive query editing, navigation, ranked results, stable multi-select IDs, help, bounded file previews, and raw-byte accept/cancel output.
 - Background ranking with newest-query coalescing, stale-result rejection, UI wakeups, and close-then-cancel worker shutdown.
 - Exit `0` on matches, `1` on no search matches, and `2` on usage or I/O errors. Broken output pipes exit successfully.
@@ -72,7 +73,7 @@ Six accepted attempts landed: flat scanning, byte-search primitives, parallel ch
 
 ## Deferred subsystems
 
-The mmap path index, content index, fuzzy grep, daemon, frecency, incremental query sessions, git annotations, shell completions, symlink following, and file-type filters have not been rewritten. Unsupported modes are rejected rather than advertised as working.
+The mmap path index, content index, fuzzy grep, daemon, incremental query sessions, symlink following, and file-type filters have not been rewritten. Unsupported modes are rejected rather than advertised as working.
 
 ## Layout
 
@@ -82,6 +83,7 @@ The mmap path index, content index, fuzzy grep, daemon, frecency, incremental qu
 - `flat_filter.blood`: arena-free flat scanning, greedy ranking, and parallel chunks.
 - `filter_cache.blood`: content- and file-identity-addressed warm caching.
 - `globs.blood`: upfront glob syntax validation.
+- `git_status.blood`: raw-byte porcelain status parsing and batch annotations.
 - `walker.blood`: raw directory traversal and path filters.
 - `main.blood`: typed CLI, output, process exit behavior, and system layers.
 - `picker.blood`: headless interactive state and retained-frame rendering.

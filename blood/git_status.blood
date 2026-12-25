@@ -1,0 +1,105 @@
+/// Raw-byte Git status annotations, collected in one subprocess per search.
+namespace fpt
+
+@derive(Copy, Eq, Show)
+pub enum GitStatus {
+    None,
+    Modified,
+    Staged,
+    ModifiedStaged,
+    Deleted,
+    Renamed,
+    Copied,
+    Untracked,
+    Ignored,
+    Unmerged,
+    TypeChange,
+}
+
+pub fn GitStatus.suffix(s: GitStatus) -> str {
+    match s {
+        GitStatus.Modified => "M",
+        GitStatus.Staged => "S",
+        GitStatus.ModifiedStaged => "MS",
+        GitStatus.Deleted => "D",
+        GitStatus.Renamed => "R",
+        GitStatus.Copied => "C",
+        GitStatus.Untracked => "?",
+        GitStatus.Ignored => "I",
+        GitStatus.Unmerged => "U",
+        GitStatus.TypeChange => "T",
+        GitStatus.None => "",
+    }
+}
+
+priv fn status_xy(x: u8, y: u8) -> GitStatus {
+    if x == '?' && y == '?' { return .Untracked }
+    if x == '!' && y == '!' { return .Ignored }
+    if x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D') { return .Unmerged }
+    if x == ' ' {
+        if y == 'M' { return .Modified }
+        if y == 'D' { return .Deleted }
+        if y == 'T' { return .TypeChange }
+        if y == '?' { return .Untracked }
+        return .None
+    }
+    if x == 'M' && y == 'M' { return .ModifiedStaged }
+    if x == 'M' || x == 'A' || x == 'D' { return .Staged }
+    if x == 'R' { return .Renamed }
+    if x == 'C' { return .Copied }
+    if x == 'T' { return .TypeChange }
+    if y == 'M' { return .Modified }
+    if y == 'D' { return .Deleted }
+    if y == 'T' { return .TypeChange }
+    .None
+}
+
+/// Parse NUL-separated porcelain-v1 output. Rename/copy source records are skipped.
+pub fn git_status_parse(bytes: [u8]) -> Map<Vec<u8>, GitStatus> {
+    let out: Map<Vec<u8>, GitStatus> = Map.new()
+    let at: u64 = 0
+    while at + 3 < bytes.len {
+        let x: u8 = bytes[at]
+        let y: u8 = bytes[at + 1]
+        let start: u64 = at + 3
+        let end: u64 = std.bytes.find_byte(bytes, start, bytes.len, 0u8)
+        if end >= bytes.len { break }
+        let path: Vec<u8> = bytes[start..end].to_vec()
+        out.insert(path, status_xy(x, y))
+        at = end + 1
+        if x == 'R' || x == 'C' {
+            let source_end: u64 = std.bytes.find_byte(bytes, at, bytes.len, 0u8)
+            if source_end >= bytes.len { break }
+            at = source_end + 1
+        }
+    }
+    out
+}
+
+/// Annotate root-relative paths in caller order. Git failure or no repository is
+/// deliberately quiet and produces no annotations.
+pub fn git_annotations(root: std.bytes.Bytes, paths: [std.bytes.Bytes]) -> Vec<GitStatus>
+    needs { std.sys.Process }
+{
+    if paths.len == 0 { return [] }
+    let cmd = std.sys.command("git")
+    std.sys.arg(mut cmd, "-C")
+    std.sys.arg(mut cmd, std.text.from_utf8_lossy(root))
+    std.sys.arg(mut cmd, "status")
+    std.sys.arg(mut cmd, "--porcelain=v1")
+    std.sys.arg(mut cmd, "-z")
+    std.sys.arg(mut cmd, "--untracked-files=all")
+    let result: Option<std.sys.BytesOutput> = try {
+        .Some(std.sys.run_bytes(cmd, 0u64)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let .Some(output) = result else { return [] }
+    if !(output.status is std.sys.Exit.Code { code: 0 }) { return [] }
+    let statuses = git_status_parse(output.stdout.view_of())
+    let out: Vec<GitStatus> = Vec.with_capacity(paths.len)
+    for path in paths {
+        out.push(statuses.get_cloned(path.view_of().to_vec()) ?? .None)
+    }
+    out
+}

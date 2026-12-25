@@ -30,6 +30,7 @@ pub struct Options {
     null: bool = false,
     json_lines: bool = false,
     no_cache: bool = false,
+    git_status: bool = false,
 }
 
 @derive(cli.Command)
@@ -51,6 +52,7 @@ priv struct Cli {
     @cli.Command(short: "0", alias: "null-data", help: "terminate output paths with NUL") null: bool,
     @cli.Command(help: "emit path results as JSON lines") json_lines: bool,
     @cli.Command(help: "disable the warm filter-result cache") no_cache: bool,
+    @cli.Command(help: "annotate path results with git state") git_status: bool,
     @cli.Command(positional: true, value_name: "ARG", help: "PATTERN for search, or ROOT for --list") args: Vec<cli.RawOperand>,
 }
 
@@ -109,6 +111,7 @@ pub fn parse_args_bytes(raw_args: [std.bytes.Bytes]) -> Options fails { Fault } 
     o.null = c.null
     o.json_lines = c.json_lines
     o.no_cache = c.no_cache
+    o.git_status = c.git_status
     o.walk.hidden = c.hidden
     o.walk.no_ignore = c.no_ignore
     o.walk.max_depth = c.max_depth
@@ -175,9 +178,32 @@ priv fn render_all(paths: Paths, json: bool, null: bool) -> std.bytes.Bytes {
     out
 }
 
-priv fn render_ranked(paths: Paths, hits: [fuzzy.Ranked], json: bool, null: bool) -> std.bytes.Bytes {
+priv fn hit_paths(paths: Paths, hits: [fuzzy.Ranked]) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = Vec.with_capacity(hits.len)
+    for hit in hits { out.push(std.bytes.Bytes.from_vec(paths.get(hit.index).to_vec())) }
+    out
+}
+
+priv fn render_ranked(paths: Paths, hits: [fuzzy.Ranked], statuses: [GitStatus], json: bool, null: bool) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.with_capacity(paths.total_bytes() + hits.len)
-    for hit in hits { append_record(mut out, paths.get(hit.index), json, true, null) }
+    for position in 0..hits.len {
+        let hit = hits[position]
+        let path = paths.get(hit.index)
+        if json {
+            out.push_str("{\"text\":")
+            out.push_str(std.json.encode(std.text.from_utf8_lossy(path)))
+            out.push_str(",\"git\":")
+            out.push_str(std.json.encode(if position < statuses.len { statuses[position].suffix() } else { "" }))
+            out.push_str("}\n")
+        } else {
+            out.push_bytes(path)
+            if position < statuses.len && statuses[position].suffix().len > 0 {
+                out.push_byte(' ')
+                out.push_str(statuses[position].suffix())
+            }
+            out.push_byte(if null { 0u8 } else { '\n' })
+        }
+    }
     out
 }
 
@@ -201,7 +227,7 @@ priv fn cache_root(opts: Options) -> str needs { std.sys.Env } {
 }
 
 priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
-    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys }
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys }
     fails { Fault, std.sys.IoError }
 {
     match opts.mode {
@@ -232,7 +258,8 @@ priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
             let frecency = FrecencyStore.load_for(opts.root)
             let hits = rank_boosted(paths, query, frecency.boosts(paths))
             let found: bool = hits.len() > 0
-            out.push_bytes(render_ranked(paths, hits.view_of(), opts.json_lines, opts.null).view_of())
+            let statuses: Vec<GitStatus> = if opts.git_status { git_annotations(opts.root, hit_paths(paths, hits.view_of())) } else { Vec.new() }
+            out.push_bytes(render_ranked(paths, hits.view_of(), statuses.view_of(), opts.json_lines, opts.null).view_of())
             if found { 0 } else { 1 }
         },
         RunMode.Filter { query } => {
@@ -254,7 +281,7 @@ priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
                         let paths = Paths.from_lines(input.view_of())
                         let hits = rank(paths, query)
                         let found: bool = hits.len() > 0
-                        out.push_bytes(render_ranked(paths, hits.view_of(), false, opts.null).view_of())
+                        out.push_bytes(render_ranked(paths, hits.view_of(), [], false, opts.null).view_of())
                         if found { 0 } else { 1 }
                     }
                 }
@@ -262,7 +289,8 @@ priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
                 let paths = collect(opts.root, opts.walk, false)
                 let hits = rank(paths, query)
                 let found: bool = hits.len() > 0
-                out.push_bytes(render_ranked(paths, hits.view_of(), opts.json_lines, opts.null).view_of())
+                let statuses: Vec<GitStatus> = if opts.git_status { git_annotations(opts.root, hit_paths(paths, hits.view_of())) } else { Vec.new() }
+                out.push_bytes(render_ranked(paths, hits.view_of(), statuses.view_of(), opts.json_lines, opts.null).view_of())
                 if found { 0 } else { 1 }
             }
         },

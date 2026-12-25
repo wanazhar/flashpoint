@@ -113,8 +113,7 @@ pub fn rank(paths: Paths, query: str) -> Vec<fuzzy.Ranked> {
 pub fn rank_boosted(paths: Paths, query: str, boosts: [u64]) -> Vec<fuzzy.Ranked> {
     let out: Vec<fuzzy.Ranked> = []
     if query.len == 0 {
-        let any_boost: bool = false
-        for boost in boosts { if boost > 0 { any_boost = true; break } }
+        let any_boost: bool = for boost in boosts { if boost > 0 { break true } } else { false }
         for i in 0..paths.len() {
             let score: i64 = if i < boosts.len { boosts[i].to_i64() } else { 0 }
             out.push(fuzzy.Ranked { index: i, score })
