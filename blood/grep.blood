@@ -39,6 +39,7 @@ priv fn file_has_nul(data: [u8]) -> bool {
 }
 
 struct GrepFileResult {
+    identity: Option<(u64, u64, u64)> = .None,
     previous: Option<u64> = .None,
     record: std.bytes.Bytes = std.bytes.Bytes.new(),
     hit: bool,
@@ -90,6 +91,19 @@ priv fn grep_process_file(o: GrepOpts, re: Regex, path: std.bytes.Bytes, prune: 
     let cst: std.sys.CStat = std.os.stat_bytes(path.view_of()) catch { std.os.Errno { .. } => return empty }
     let st: std.sys.Stat = std.sys.stat_meta(cst)
     if !(st.kind is std.sys.FileKind.File) { return empty }
+    let result = grep_regular_file(o, re, path, prune, want_sparse, st)
+    if result.searched && result.searched_bytes == st.len {
+        result.identity = .Some((st.len, st.modified.ns.to_u64(), st.inode))
+    }
+    result
+}
+
+priv fn grep_regular_file(o: GrepOpts, re: Regex, path: std.bytes.Bytes, prune: Option<ContentIndex>,
+                          want_sparse: Vec<Vec<(u64, u64)>>, st: std.sys.Stat) -> GrepFileResult needs { std.os.Libc } {
+    let empty = GrepFileResult {
+        hit: false, searched: false, searched_bytes: 0u64,
+        out: std.bytes.Bytes.new(), matched_lines: 0u64, matches: 0u64, bytes_printed: 0u64,
+    }
     let previous: Option<u64> = .None
     let refresh: bool = false
     if prune is .Some(index) {
@@ -136,8 +150,18 @@ priv fn grep_process_file(o: GrepOpts, re: Regex, path: std.bytes.Bytes, prune: 
             .None => {},
         }
     }
-    let data = std.bytes.Bytes.with_capacity(st.len)
     let tmp: [u8; 16384] = [0u8; 16384]
+    if st.len <= 16384u64 {
+        let used: u64 = 0
+        while used < st.len {
+            let n = std.os.read(fd, mut tmp[used..st.len]) catch { std.os.Errno { .. } => return empty }
+            if n == 0 { break }
+            used += n
+        }
+        if used == 0 { return empty }
+        return indexed_scan(o, re, path, tmp[0..used], st, refresh, previous)
+    }
+    let data = std.bytes.Bytes.with_capacity(st.len)
     while data.len() < st.len {
         let want: u64 = std.num.min(16384u64, st.len - data.len())
         let n: u64 = std.os.read(fd, mut tmp[0..want]) catch { std.os.Errno { .. } => return empty }
@@ -221,12 +245,10 @@ pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
             want_sparse.push(sparse)
         }
     }
-    let kept: Vec<std.bytes.Bytes> = Vec.with_capacity(files.len())
-    for path in files { kept.push(path.clone()) }
-    let width: u64 = if kept.len() > 1 && std.tasks.Tasks.width() > 1 { std.num.min(std.tasks.Tasks.width(), 16u64) } else { 1u64 }
+    let width: u64 = if files.len() > 1 && std.tasks.Tasks.width() > 1 { std.num.min(std.tasks.Tasks.width(), 16u64) } else { 1u64 }
     let buckets: Vec<Vec<std.bytes.Bytes>> = Vec.with_capacity(width)
-    for _ in 0..width { buckets.push(Vec.with_capacity(kept.len() / width + 1u64)) }
-    for i in 0..kept.len() { buckets[i % width].push(kept[i].clone()) }
+    for _ in 0..width { buckets.push(Vec.with_capacity(files.len() / width + 1u64)) }
+    for i in 0..files.len() { buckets[i % width].push(files[i].clone()) }
     let mapped: Vec<Vec<GrepFileResult>> = if width > 1u64 {
         std.tasks.par_map(buckets.view_of(), |bucket: Vec<std.bytes.Bytes>| -> Vec<GrepFileResult> {
             let out: Vec<GrepFileResult> = Vec.with_capacity(bucket.len())
@@ -251,10 +273,10 @@ pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
     let bytes_printed: u64 = 0
     let context_printed: bool = false
     let round: u64 = 0u64
-    while round * width < kept.len() {
+    while round * width < files.len() {
         for j in 0..width {
             let idx: u64 = j + round * width
-            if idx >= kept.len() { continue }
+            if idx >= files.len() { continue }
             let bucket_idx: u64 = j
             let result = mapped[bucket_idx][round]
             if result.searched {
@@ -278,7 +300,7 @@ pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
         emit_summary(mut out, bytes_searched, bytes_printed, matched_lines_total, matches_total, searches, with_match)
     }
     if cache_dir {
-        grep_cache_store(raw, cache_root, files.view_of(), if any { 1u8 } else { 0u8 }, out.view_of())
+        grep_cache_store(raw, cache_root, files.view_of(), mapped.view_of(), width, if any { 1u8 } else { 0u8 }, out.view_of())
     }
     if !o.quiet {
         try {

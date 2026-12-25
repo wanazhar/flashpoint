@@ -90,7 +90,10 @@ pub fn grep_cache_lookup(raw_args: [std.bytes.Bytes], root: std.bytes.Bytes) -> 
     .Some((output, status))
 }
 
-pub fn grep_cache_store(raw_args: [std.bytes.Bytes], root: std.bytes.Bytes, files: [std.bytes.Bytes], status: u8, output: [u8])
+// Save the identity observed before scanning. A later stat could pair old
+// output with a replacement file. Skip incomplete or failed reads entirely.
+priv fn grep_cache_store(raw_args: [std.bytes.Bytes], root: std.bytes.Bytes, files: [std.bytes.Bytes],
+                         mapped: [Vec<GrepFileResult>], width: u64, status: u8, output: [u8])
     needs { std.sys.Env, std.sys.Fs }
 {
     let path = grep_cache_path(raw_args, root)
@@ -102,21 +105,16 @@ pub fn grep_cache_store(raw_args: [std.bytes.Bytes], root: std.bytes.Bytes, file
     payload.push_byte(status)
     append_u64(mut payload, output.len)
     payload.push_bytes(output)
-    let entries: std.bytes.Bytes = std.bytes.Bytes.with_capacity(files.len() * 48u64)
-    let count: u64 = 0u64
-    for file in files {
-        let p: [u8] = file.view_of()
-        let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(p)) catch { std.sys.IoError { .. } => return }
-        if !(st.kind is std.sys.FileKind.File) { continue }
-        count += 1
-        append_u64(mut entries, p.len)
-        entries.push_bytes(p)
-        append_u64(mut entries, st.len)
-        append_u64(mut entries, st.modified.ns.to_u64())
-        append_u64(mut entries, st.inode)
+    append_u64(mut payload, files.len)
+    for i in 0..files.len {
+        let .Some(identity) = mapped[i % width][i / width].identity else { return }
+        let p = files[i].view_of()
+        append_u64(mut payload, p.len)
+        payload.push_bytes(p)
+        append_u64(mut payload, identity.0)
+        append_u64(mut payload, identity.1)
+        append_u64(mut payload, identity.2)
     }
-    append_u64(mut payload, count)
-    payload.push_bytes(entries.view_of())
     std.sys.Fs.write_atomic(path, payload.view_of()) ?? return
     cache_prune_env(base)
 }

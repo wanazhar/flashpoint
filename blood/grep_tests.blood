@@ -50,3 +50,16 @@ test "grep cache is opt-out without duplicate flags" {
     assert std.bytes.eq(cache[0].view_of(), b"main")
     assert std.bytes.eq(cache[1].view_of(), b"--cache")
 }
+
+test "literal candidates cross SIMD boundaries with case folding and short tails" {
+    for offset in [0u64, 1u64, 30u64, 31u64, 32u64, 33u64, 63u64, 64u64] {
+        let data = std.bytes.Bytes.new()
+        for _ in 0..offset { data.push_byte('x') }
+        data.push_str("MaIn")
+        let .Some(found) = find_literal_from(data.view_of(), "main", 0u64, true) else { assert false; return }
+        assert found == offset
+        assert find_literal_from(data.view_of(), "main", 0u64, false) is .None
+        assert find_literal_from(data.view_of(), "MaIn", offset + 1u64, false) is .None
+        assert find_literal_from(data.view_of(), "MaIn", 0u64, false) is .Some(_)
+    }
+}

@@ -131,17 +131,21 @@ priv fn find_literal_from(text: [u8], lit: str, from: u64, ci: bool) -> Option<u
     let first: u8 = lit.byte(0)
     let f0: u8 = if ci && first >= 'A' && first <= 'Z' { first + 32u8 } else { first }
     let f1: u8 = if ci && f0 >= 'a' && f0 <= 'z' { f0 - 32u8 } else { f0 }
+    let second: u8 = if lit.len >= 2 { lit.byte(1) } else { 0u8 }
+    let s0: u8 = if ci { lower_ascii(second) } else { second }
+    let s1: u8 = if ci && s0 >= 'a' && s0 <= 'z' { s0 - 32u8 } else { s0 }
     let at0: u64 = from
     while at0 + lit.len <= text.len {
         if lit.len >= 2u64 && at0 + 33u64 <= text.len {
             let v0: simd<u8, 32> = std.simd.u8x32.load(text, at0)
             let v1: simd<u8, 32> = std.simd.u8x32.load(text, at0 + 1u64)
-            let second: u8 = lit.byte(1)
-            let s0: u8 = if ci && second >= 'A' && second <= 'Z' { second + 32u8 } else { second }
-            let s1: u8 = if ci && s0 >= 'a' && s0 <= 'z' { s0 - 32u8 } else { s0 }
-            let m0: u32 = (v0 == std.simd.u8x32.splat(f0)).bitmask() | (if f1 != f0 { (v0 == std.simd.u8x32.splat(f1)).bitmask() } else { 0u32 })
-            let m1: u32 = (v1 == std.simd.u8x32.splat(s0)).bitmask() | (if s1 != s0 { (v1 == std.simd.u8x32.splat(s1)).bitmask() } else { 0u32 })
-            let mask: u32 = m0 & m1
+            let hits0 = v0 == std.simd.u8x32.splat(f0)
+            let hits1 = v1 == std.simd.u8x32.splat(s0)
+            let mask: u32 = if !ci {
+                (hits0 & hits1).bitmask()
+            } else {
+                ((hits0 | (v0 == std.simd.u8x32.splat(f1))) & (hits1 | (v1 == std.simd.u8x32.splat(s1)))).bitmask()
+            }
             let mut_bits: u32 = mask
             while mut_bits != 0u32 {
                 let bit: u32 = mut_bits.trailing_zeros()
