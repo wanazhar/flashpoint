@@ -7,6 +7,7 @@ pub struct ContentIndex {
     pub raw: std.bytes.Bytes,
     pub offsets: Vec<u64>,
     pub root_mtime: u64,
+    delta_ids: Vec<u64> = [],
 }
 
 pub fn content_index_base() -> str needs { std.sys.Env } {
@@ -107,6 +108,7 @@ pub fn build_content_index(root: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std
     payload.push_u64_le(count)
     payload.push_bytes(entries.view_of())
     std.sys.Fs.write_atomic(out_path, payload.view_of()) ?? return 0u64
+    clear_delta(out_path)
     count
 }
 
@@ -161,7 +163,9 @@ priv fn read_content_snapshot(root: std.bytes.Bytes) -> Option<ContentIndex> nee
         pos += step
     }
     if pos != bytes.len { return .None }
-    .Some(ContentIndex { raw, offsets, root_mtime })
+    let index = ContentIndex { raw, offsets, root_mtime }
+    read_delta(path, mut index)
+    .Some(index)
 }
 
 priv fn load_u64(data: [u8], at: u64) -> Option<u64> {
@@ -227,6 +231,7 @@ pub fn ContentIndex.entries_len(c: ContentIndex) -> u64 { c.offsets.len() }
 pub fn content_index_forget(root: std.bytes.Bytes) -> bool needs { std.sys.Fs, std.sys.Env } {
     let path = content_index_path(root)
     if path.len == 0 { return false }
+    clear_delta(path)
     try {
         std.sys.Fs.remove(path)?
         true
@@ -243,5 +248,6 @@ pub fn content_index_stats(root: std.bytes.Bytes) -> (u64, u64) needs { std.sys.
         .Some(index) => index.entries_len(),
         .None => 0u64,
     }
-    (count, st.len)
+    let extra = std.sys.Fs.stat_os(std.path.OsPath.from_str("$path.delta")) catch { std.sys.IoError { .. } => return (count, st.len) }
+    (count, st.len + extra.len)
 }

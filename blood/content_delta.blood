@@ -1,0 +1,70 @@
+/// A bounded, replaceable set of edited Bloom records. Losing this sidecar
+/// costs a rescan only. Grep still validates every record against file metadata.
+namespace fpt
+
+priv const DELTA_LIMIT: u64 = 64
+
+priv fn clear_delta(path: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove("$path.delta") ?? return
+}
+
+priv fn read_delta(path: str, mut index: ContentIndex) needs { std.sys.Fs } {
+    let file = "$path.delta"
+    let st = std.sys.Fs.stat_os(std.path.OsPath.from_str(file)) catch { std.sys.IoError { .. } => return }
+    if st.len < 88 || st.len > 524288 { return }
+    let data = std.sys.Fs.read(file) catch { std.sys.IoError { .. } => return }
+    if data.len() != st.len { return }
+    let bytes = data.view_of()[0..st.len - 64u64]
+    if !std.bytes.eq(bytes[0..8], b"FPTDEL01") { return }
+    let hash = std.hash.Blake3.new()
+    hash.update(bytes)
+    if !std.bytes.eq(std.enc.hex_32(hash.finish()), data.view_of()[bytes.len..st.len]) { return }
+    if std.bytes.load_u64_le(bytes, 8) != index.root_mtime { return }
+    let count = std.bytes.load_u64_le(bytes, 16)
+    if count > DELTA_LIMIT { return }
+    let changes: Vec<(u64, u64, u64)> = []
+    let at: u64 = 24
+    for _ in 0..count {
+        let len = load_u64(bytes, at) ?? return
+        if len > bytes.len - at || bytes.len - at - len < 1056 { return }
+        let .Some(id) = index.find_index(bytes[at + 8..at + 8 + len]) else { return }
+        changes.push((id, at, len + 1056u64))
+        at += 1056u64 + len
+    }
+    if at != bytes.len { return }
+    for (id, off, size) in changes {
+        index.raw.copy_from_slice(index.offsets[id], bytes, off, size)
+        index.delta_ids.push(id)
+    }
+}
+
+priv fn write_delta(path: str, old: ContentIndex, updates: [u64], keep: [bool],
+                    results: [Vec<GrepFileResult>], width: u64) -> bool needs { std.sys.Fs }
+{
+    if updates.len == 0 || updates.len > DELTA_LIMIT { return false }
+    let count = updates.len
+    for id in old.delta_ids { if keep[id] { count += 1 } }
+    if count > DELTA_LIMIT || count * 4 > old.entries_len() { return false }
+    let out = std.bytes.Bytes.with_capacity(count * 1100u64)
+    out.push_str("FPTDEL01")
+    out.push_u64_le(old.root_mtime)
+    out.push_u64_le(count)
+    for id in old.delta_ids {
+        if !keep[id] { continue }
+        let end = if id + 1 < old.entries_len() { old.offsets[id + 1] } else { old.raw.len() }
+        out.push_bytes(old.raw.view_of()[old.offsets[id]..end])
+    }
+    for i in updates {
+        let record = results[i % width][i / width].record.view_of()
+        if record.len < 1056 { return false }
+        // Renames and membership changes always publish a complete index.
+        if old.find_index(record[8..record.len - 1048]) is .None { return false }
+        out.push_bytes(record)
+    }
+    if out.len() + 64 > 524288 { return false }
+    let hash = std.hash.Blake3.new()
+    hash.update(out.view_of())
+    out.push_str(std.enc.hex_32(hash.finish()))
+    std.sys.Fs.write_atomic("$path.delta", out.view_of()) ?? return false
+    true
+}
