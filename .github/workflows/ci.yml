@@ -6,6 +6,15 @@ on:
 permissions:
   contents: read
 jobs:
+  macos:
+    if: github.event_name == 'pull_request'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+      - run: ./blood/ci.sh
   blood:
     runs-on: ubuntu-latest
     steps:

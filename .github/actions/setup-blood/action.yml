@@ -1,9 +1,20 @@
 name: Set up Blood
-description: Install the compiler and Linux test tools
+description: Install the compiler and native test tools
 runs:
   using: composite
   steps:
-    - name: Install build and test tools
+    - name: Install macOS test tools
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        export HOMEBREW_NO_AUTO_UPDATE=1
+        for tool in bash fish ripgrep; do
+          brew list --versions "$tool" >/dev/null || brew install "$tool"
+        done
+        echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+        echo "TMPDIR=/tmp" >> "$GITHUB_ENV"
+    - name: Install Linux test tools
+      if: runner.os == 'Linux'
       shell: bash
       run: |
         sudo apt-get update

@@ -7,6 +7,7 @@ version=$(python3 version.py)
 BLOOD_PKG_ALLOW_LOCAL=1 blood build --release --opt 3 --lto thin -o fpt
 test "$(./fpt --version)" = "fpt $version"
 os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+if [[ "$os" == darwin ]]; then os=macos; fi
 arch="$(uname -m)"
 name="fpt-${version}-${os}-${arch}"
 mkdir -p dist
@@ -15,8 +16,13 @@ trap 'rm -rf "$stage"' EXIT
 tar -czf "$stage/$name.tar.gz" fpt README.md PERFORMANCE.md COMPATIBILITY.md CHANGELOG.md fpt.1 install.sh integrations
 (
   cd "$stage"
-  sha256sum "$name.tar.gz" > "$name.sha256"
-  sha256sum -c "$name.sha256"
+  if command -v sha256sum >/dev/null; then
+    checksum=(sha256sum)
+  else
+    checksum=(shasum -a 256)
+  fi
+  "${checksum[@]}" "$name.tar.gz" > "$name.sha256"
+  "${checksum[@]}" -c "$name.sha256"
   mkdir unpacked
   tar -xzf "$name.tar.gz" -C unpacked
   prefix="$PWD/install test"
