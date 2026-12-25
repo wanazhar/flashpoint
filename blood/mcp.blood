@@ -20,7 +20,7 @@ priv fn read_stdin_line() -> Option<std.bytes.Bytes> needs { std.os.Libc } {
         let read_res: Result<u64, std.os.Errno> = try { .Ok(std.os.read(fd, mut one)?) } catch { e => .Err(e) }
         let .Ok(n) = read_res else { failed = true; break }
         if n == 0u64 { break }
-        if one[0] == '\n' { break }
+        if one[0] == '\n' { if out.len() == 0 { continue }; break }
         out.push_byte(one[0])
     }
     let _ = std.os.into_raw(move fd)
@@ -124,7 +124,7 @@ priv fn mcp_grep(o: Options, args: std.json.Value) -> str needs { std.os.Libc, s
                 if match_index < offset { match_index += 1u64; li += 1u64; continue }
                 if matches_emitted >= limit { next_cursor = "${offset + limit}"; stop = true; break }
                 let lo: u64 = if li > context { li - context } else { 0u64 }
-                let hi: u64 = std.num.min(spans.len() - 1u64, li + context)
+                let hi: u64 = std.num.min(spans.len() - 1u64, li + std.num.min(context, spans.len()))
                 let ci: u64 = lo
                 while ci <= hi {
                     let (cs, ce) = spans[ci]
@@ -144,44 +144,70 @@ priv fn mcp_grep(o: Options, args: std.json.Value) -> str needs { std.os.Libc, s
     mcp_tool_result_cursor(out, next_cursor)
 }
 
+priv fn mcp_error(id: str, code: i64, message: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${mcp_escape(message)}}}\n"
+}
+
+priv fn valid_tool_args(name: str, args: std.json.Value) -> bool {
+    if !args.is_object() { return false }
+    for key in ["path", "query", "pattern", "cursor", "mode"] {
+        let value = args.get(key) catch { std.NotFound { .. } => continue }
+        if !value.is_str() { return false }
+    }
+    for key in ["limit", "context"] {
+        let value = args.get(key) catch { std.NotFound { .. } => continue }
+        let .Some(n) = value.as_u64() else { return false }
+        if key == "limit" && n == 0 { return false }
+    }
+    if mcp_string(args, "cursor") is .Some(cursor) {
+        let _ = cursor.parse_u64() ?? return false
+    }
+    if name == "find_files" { return true }
+    if name != "grep" { return false }
+    let mode = mcp_string(args, "mode") ?? "literal"
+    if mode != "literal" && mode != "regex" { return false }
+    mcp_string(args, "pattern").is_some() || mcp_string(args, "query").is_some()
+}
+
+priv fn mcp_response(opts: Options, line: [u8]) -> str needs { std.sys.Fs, std.os.Libc, std.sys.Env } {
+    let request = std.json.Value.parse_bytes(line) catch {
+        std.json.Bad { .. } => return mcp_error("null", -32700, "Parse error")
+    }
+    let method = mcp_string(request, "method") ?? ""
+    if (mcp_string(request, "jsonrpc") ?? "") != "2.0" || method.len == 0 {
+        return mcp_error("null", -32600, "Invalid Request")
+    }
+    // Notifications never produce a response, including unknown methods.
+    let id = request.get("id") catch { std.NotFound { .. } => return "" }
+    if !id.is_str() && !id.is_number() && !id.is_null() {
+        return mcp_error("null", -32600, "Invalid Request")
+    }
+    let id_raw = id.encode()
+    let result: str = if method == "initialize" {
+        "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"fpt\",\"version\":\"0.1.0\"}}"
+    } else if method == "tools/list" {
+        "{\"tools\":[{\"name\":\"find_files\",\"description\":\"Find files with fpt ranking\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\",\"minimum\":1},\"cursor\":{\"type\":\"string\"}}}},{\"name\":\"grep\",\"description\":\"Search file contents\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\",\"minimum\":1},\"context\":{\"type\":\"integer\",\"minimum\":0},\"cursor\":{\"type\":\"string\"}}}}]}"
+    } else if method == "ping" {
+        "{}"
+    } else if method == "tools/call" {
+        let params: std.json.Value = request.get("params") ?? .Null
+        let args: std.json.Value = params.get("arguments") ?? std.json.object().finish()
+        let name = mcp_string(params, "name") ?? ""
+        if !valid_tool_args(name, args) { return mcp_error(id_raw, -32602, "Invalid tool or arguments") }
+        if name == "find_files" { mcp_find_files(opts, args) } else { mcp_grep(opts, args) }
+    } else {
+        return mcp_error(id_raw, -32601, "Method not found")
+    }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id_raw,\"result\":$result}\n"
+}
+
 pub fn mcp_server(opts: Options, mut out: std.bytes.Bytes)
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc }
 {
-    loop {
-        let maybe = read_stdin_line()
-        if maybe is .None { break }
-        let .Some(line) = maybe else { break }
-        let request = std.json.Value.parse_bytes(line.view_of()) catch {
-            std.json.Bad { .. } => {
-                let err = "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}\n"
-                let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(err).view_of()) catch { std.sys.IoError { .. } => break }
-                continue
-            }
-        }
-        let id = request.get("id") catch { std.NotFound { .. } => continue }
-        let id_raw = id.encode()
-        let method = mcp_string(request, "method") ?? ""
-        if method == "initialize" {
-            let response: str = "{\"jsonrpc\":\"2.0\",\"id\":${id_raw},\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"fpt\",\"version\":\"0.1.0\"}}}\n"
-            let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(response).view_of()) catch { std.sys.IoError { .. } => break }
-        } else if method == "tools/list" {
-            let response: str = "{\"jsonrpc\":\"2.0\",\"id\":${id_raw},\"result\":{\"tools\":[{\"name\":\"find_files\",\"description\":\"Find files with fpt ranking\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"},\"cursor\":{\"type\":\"string\"}}}},{\"name\":\"grep\",\"description\":\"Search file contents\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"},\"context\":{\"type\":\"number\"},\"cursor\":{\"type\":\"string\"}}}}]}}\n"
-            let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(response).view_of()) catch { std.sys.IoError { .. } => break }
-        } else if method == "tools/call" {
-            let params: std.json.Value = request.get("params") ?? .Null
-            let args: std.json.Value = params.get("arguments") ?? .Null
-            let name: str = mcp_string(params, "name") ?? ""
-            let tool_text: str = if name == "find_files" {
-                mcp_find_files(opts, args)
-            } else if name == "grep" {
-                mcp_grep(opts, args)
-            } else { mcp_tool_result("unknown tool") }
-            let response: str = "{\"jsonrpc\":\"2.0\",\"id\":${id_raw},\"result\":${tool_text}}\n"
-            let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(response).view_of()) catch { std.sys.IoError { .. } => break }
-        } else if method == "ping" {
-            let response: str = "{\"jsonrpc\":\"2.0\",\"id\":${id_raw},\"result\":{}}\n"
-            let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(response).view_of()) catch { std.sys.IoError { .. } => break }
-        }
+    while read_stdin_line() is .Some(line) {
+        let response = mcp_response(opts, line.view_of())
+        if response.len == 0 { continue }
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(response).view_of()) catch { std.sys.IoError { .. } => break }
     }
     let _ = out
 }
