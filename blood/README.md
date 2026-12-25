@@ -52,9 +52,9 @@ fpt --completions SHELL    emit bash, zsh, fish, or PowerShell completions
 ### Content search
 
 - Literal search and a [byte-oriented regex subset](COMPATIBILITY.md#regex-subset)
-  with grouping, classes, greedy repeats, alternation, and anchors. No Unicode
-  code-point decoding. Numbered and named groups support `$N` replacements,
-  backreferences, and lookahead/lookbehind assertions.
+  with grouping, classes, greedy repeats, alternation, anchors, and UTF-8
+  decoding for word and Unicode classes. Numbered and named groups support
+  `$N` replacements, backreferences, and lookahead/lookbehind assertions.
 - Context, counts, inversion, only-matching, vimgrep, NUL output, JSON output,
   binary handling, multiple `-e` patterns, and no-match exit status.
 - Native persistence:
