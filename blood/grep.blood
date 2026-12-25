@@ -155,9 +155,11 @@ pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
     }
     let cache_ok: bool = !o.no_cache && o.paths.len() == 1 && !o.hidden && !o.no_ignore && o.glob_includes.len() == 0 && o.glob_excludes.len() == 0
     let cache_root: std.bytes.Bytes = if cache_ok { o.paths[0].clone() } else { std.bytes.Bytes.new() }
+    let cache_dir: bool = false
     if cache_ok {
         let maybe_dir: Option<std.sys.Stat> = try { Option.Some { value: std.sys.Fs.stat_os(std.path.OsPath.from_bytes(cache_root.view_of()))? } } catch { std.sys.IoError { .. } => Option.None {} }
         let is_dir: bool = maybe_dir is .Some(st) && st.kind is std.sys.FileKind.Dir
+        cache_dir = is_dir
         if is_dir {
             if grep_cache_lookup(raw, cache_root) is .Some(cached) {
                 let (cached_out, cached_status) = cached
@@ -175,7 +177,16 @@ pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
     }
     let re = compile_patterns(o)
     let files: Vec<std.bytes.Bytes> = []
-    collect_search_files(o, mut files)
+    if cache_dir {
+        let base = index_cache_base()
+        let paths = match load_index(cache_root, false, base) {
+            .Some(paths) => paths,
+            .None => refresh_index(cache_root, false, base),
+        }
+        for i in 0..paths.len() { files.push(join_search_path(cache_root.view_of(), paths.get(i))) }
+    } else {
+        collect_search_files(o, mut files)
+    }
     let prune_possible: bool = re.all_literal && re.literals.len() > 0 && !o.invert && o.paths.len() == 1 && !o.hidden && !o.no_ignore && o.glob_includes.len() == 0 && o.glob_excludes.len() == 0
     let has_short_literal: bool = false
     for lit in re.literals { if lit.len < 3 { has_short_literal = true } }
@@ -254,15 +265,8 @@ pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
     if o.json {
         emit_summary(mut out, bytes_searched, bytes_printed, matched_lines_total, matches_total, searches, with_match)
     }
-    if cache_ok {
-        let maybe_dir: Option<std.sys.Stat> = try { Option.Some { value: std.sys.Fs.stat_os(std.path.OsPath.from_bytes(cache_root.view_of()))? } } catch { std.sys.IoError { .. } => Option.None {} }
-        let is_dir: bool = maybe_dir is .Some(st) && st.kind is std.sys.FileKind.Dir
-        if is_dir {
-            if load_index(cache_root, false, index_cache_base()) is .None {
-                let _ = build_index(cache_root, false, index_cache_base())
-            }
-            grep_cache_store(raw, cache_root, files.view_of(), if any { 1u8 } else { 0u8 }, out.view_of())
-        }
+    if cache_dir {
+        grep_cache_store(raw, cache_root, files.view_of(), if any { 1u8 } else { 0u8 }, out.view_of())
     }
     if !o.quiet {
         try {

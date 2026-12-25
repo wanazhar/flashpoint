@@ -58,6 +58,9 @@ fpt --completions SHELL    emit bash, zsh, fish, or PowerShell completions
   binary handling, multiple `-e` patterns, and no-match exit status.
 - Native persistence:
   - `--list` and default path search use a memory-mapped path index when fresh.
+  - A single changed directory can refresh its direct files. Ignore rules,
+    changes to child directories or multiple dirty directories trigger a full walk.
+    Creating a root `.git/info/exclude` also invalidates a previously fresh index.
   - Literal `--grep` uses a trigram Bloom content index, built by `--index` or
     lazily on first use.
   - Warm repeat searches use validated filter and grep result caches keyed by
@@ -131,7 +134,7 @@ Measured on Linux aarch64, 2 vCPU, under a loaded shared host. See
 | `grep_cache.blood` | validated repeated grep result cache |
 | `filter_cache.blood` | filter cache plus eviction/pruning helpers |
 | `content_index.blood` | trigram Bloom content index |
-| `path_index.blood` | mmap path index and freshness stamps |
+| `path_index.blood` / `path_refresh.blood` | mmap path index, freshness stamps and incremental refresh |
 | `daemon.blood` | socket server/client and polling refresh |
 | `git_status.blood` | native git index/worktree annotations |
 | `picker.blood` / `grid_picker.blood` / `interactive.blood` | picker state, rendering, event loop |

@@ -176,7 +176,7 @@ pub fn daemon_start(root: std.bytes.Bytes, cache_base: str, index_base: str) -> 
                 let ready: i32 = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1u64), 200i32) catch { std.os.Errno { .. } => 0i32 }
                 if ready == 0i32 {
                     if load_index(root, false, index_base) is .None {
-                        let _ = build_index(root, false, index_base)
+                        let _ = refresh_index(root, false, index_base)
                     }
                 }
             },
@@ -194,7 +194,7 @@ priv fn serve_connection(conn: std.os.Fd, root: std.bytes.Bytes, index_base: str
     }
     let paths: Paths = match load_index(root, false, index_base) {
         .Some(indexed) => indexed,
-        .None => build_index(root, false, index_base),
+        .None => refresh_index(root, false, index_base),
     }
     let frecency = FrecencyStore.load_for(root)
     let hits = rank_boosted(paths, query, frecency.boosts(paths))

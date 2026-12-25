@@ -327,7 +327,7 @@ priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
                     .Some(indexed) => indexed,
                     .None => {
                         if opts.walk.is_default() {
-                            build_index(opts.root, opts.root_given, index_cache_for(opts))
+                            refresh_index(opts.root, opts.root_given, index_cache_for(opts))
                         } else {
                             collect(opts.root, opts.walk, opts.root_given)
                         }

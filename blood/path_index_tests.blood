@@ -89,3 +89,45 @@ test "path index invalidates when an ignore file changes" {
         assert load_index(raw, false, cache) is .None
     }
 }
+
+test "shallow refresh preserves depth-first order for root and nested edits" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("fpt-patch")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let cache = std.r#test.TempDir.with_prefix("fpt-patch-cache")?
+        defer std.r#test.TempDir.close_quiet(move cache)
+        let root = index_raw(tmp.path())
+        std.sys.Fs.make_dir_all(std.path.join(tmp.path(), "a/b"))?
+        std.sys.Fs.write(std.path.join(tmp.path(), "a/b/item"), b"x")?
+        for prefixed in [false, true] {
+            let _ = build_index(root, prefixed, cache.path())
+            for name in ["a.txt", "a/b.txt"] {
+                let file = std.path.join(tmp.path(), name)
+                std.sys.Fs.write(file, b"x")?
+                let key = index_path(root, prefixed, cache.path())
+                let .Some(got) = patch_directory(root, prefixed, key) else { assert false; return }
+                let expected = collect(root, WalkConfig.new(), prefixed)
+                assert got.len() == expected.len()
+                for i in 0..got.len() { assert std.bytes.eq(got.get(i), expected.get(i)) }
+                assert load_index(root, prefixed, cache.path()) is .Some(_)
+                std.sys.Fs.remove(file)?
+                assert refresh_index(root, prefixed, cache.path()).len() == 1
+            }
+        }
+    }
+}
+
+test "creating git info exclude invalidates an otherwise fresh snapshot" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("fpt-exclude")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = index_raw(tmp.path())
+        let base = std.path.join(tmp.path(), ".ff")
+        std.sys.Fs.make_dir_all(std.path.join(tmp.path(), ".git/info"))?
+        std.sys.Fs.write(std.path.join(tmp.path(), "ignored"), b"x")?
+        assert build_index(root, false, base).len() == 1
+        std.sys.Fs.write(std.path.join(tmp.path(), ".git/info/exclude"), b"ignored\n")?
+        assert load_index(root, false, base) is .None
+        assert refresh_index(root, false, base).len() == 0
+    }
+}
