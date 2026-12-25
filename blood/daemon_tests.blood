@@ -1,0 +1,31 @@
+namespace fpt
+
+test "daemon path frame round trips raw records" {
+    let paths = Paths.new()
+    let _ = paths.push(b"src/a-\xff.rs")
+    let _ = paths.push(b"with space/file.rs")
+    let hits: Vec<fuzzy.Ranked> = [
+        fuzzy.Ranked { index: 1, score: 2 },
+        fuzzy.Ranked { index: 0, score: 1 },
+    ]
+    let frame = daemon_encode_paths(paths, hits.view_of())
+    let decoded = daemon_decode_paths(frame.view_of())
+    assert decoded.len() == 2
+    assert std.bytes.eq(decoded.get(0), b"with space/file.rs")
+    assert std.bytes.eq(decoded.get(1), b"src/a-\xff.rs")
+    assert daemon_decode_paths(b"").len() == 0
+}
+
+test "daemon socket path is bounded and root-specific" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("fpt-daemon-path")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root: std.bytes.Bytes = std.bytes.Bytes.from_vec(std.bytes.of_str(tmp.path()))
+        let p1 = daemon_socket_path(root, "/cache/run")
+        let p2 = daemon_socket_path(root, "/cache/run")
+        assert p1 == p2
+        assert p1.starts_with("/cache/run/")
+        assert p1.ends_with(".sock")
+        assert p1.len < 100u64
+    }
+}

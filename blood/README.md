@@ -35,6 +35,7 @@ Also implemented:
 - Empty-query passthrough and source-dependent tie-breaking.
 - `-H`/`--hidden`, `-I`/`--no-ignore`, `-d`/`--max-depth`, `-t`/`--type` (`file`, `dir`, `symlink`, `executable`, `empty`), `-e`/`--extension`, `-E`/`--exclude`, `-g`/`--glob`, `--and-glob`, and `--no-glob`.
 - Time-budgeted fuzzy content search (`--fuzzy-grep`) with raw `path:line:text` output, binary skipping, and index-backed file candidates.
+- Resident Unix-socket daemon (`--serve`) serving ranked paths from a shared in-memory index, with stale-index refresh and automatic client fallback.
 - Persistent path index with `--index`/`--refresh`, `--forget`, `--info`, and `--no-index`; automatically used by default-config search and the interactive picker when fresh.
 - `-0`/`--null`, `--json-lines`, `--no-cache`, `--help`, and `--version`.
 - Git status annotations from one raw-byte `git status --porcelain=v1 -z` subprocess per search (`M`, `S`, `MS`, `D`, `R`, `C`, `?`, `I`, `U`, `T`).
@@ -76,7 +77,7 @@ Six accepted attempts landed: flat scanning, byte-search primitives, parallel ch
 
 ## Deferred subsystems
 
-The memory-mapped path index, content index, daemon, incremental query sessions, and symlink following have not been rewritten. Unsupported modes are rejected rather than advertised as working.
+The memory-mapped path index, content index, incremental query sessions, and symlink following have not been rewritten. Unsupported modes are rejected rather than advertised as working.
 
 ## Layout
 
@@ -89,6 +90,7 @@ The memory-mapped path index, content index, daemon, incremental query sessions,
 - `globs.blood`: upfront glob syntax validation.
 - `git_status.blood`: raw-byte porcelain status parsing and batch annotations.
 - `path_index.blood`: persistent path index with directory and ignore-file freshness stamps.
+- `daemon.blood`: resident Unix-socket query server and client fallback.
 - `walker.blood`: raw directory traversal and path filters.
 - `main.blood`: typed CLI, output, process exit behavior, and system layers.
 - `picker.blood`: headless interactive state and retained-frame rendering.

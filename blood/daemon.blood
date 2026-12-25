@@ -1,0 +1,177 @@
+/// Resident path-search daemon over a Unix socket.
+namespace fpt
+
+priv const DAEMON_MAX_FRAME: u64 = 134_217_728u64
+
+pub fn daemon_cache_base() -> str needs { std.sys.Env } {
+    let base: str = match std.sys.Env.var("XDG_CACHE_HOME") {
+        .Some(path) if path.len > 0 => path,
+        _ => {
+            let home: str = std.sys.Env.var("HOME") ?? ""
+            if home.len == 0 { return "" }
+            std.path.join(home, ".cache")
+        },
+    }
+    std.path.join(base, "fpt/daemon-v1")
+}
+
+pub fn daemon_socket_path(root: std.bytes.Bytes, cache_base: str) -> str needs { std.sys.Fs } {
+    if cache_base.len == 0 { return "" }
+    let canonical: str = try {
+        std.sys.Fs.resolve(std.text.from_utf8_lossy(root.view_of()))?
+    } catch {
+        std.sys.IoError { .. } => std.text.from_utf8_lossy(root.view_of()),
+    }
+    let h = std.hash.Blake3.new()
+    h.update("fpt-daemon-v1\0")
+    h.update(canonical)
+    let full: str = std.enc.hex_32(h.finish())
+    std.path.join(cache_base, "${full[0..32]}.sock")
+}
+
+priv fn recv_exact(fd: std.os.Fd, mut out: [u8]) -> bool needs { std.os.Libc } {
+    let at: u64 = 0
+    while at < out.len {
+        let tmp: [u8; 8192] = [0; 8192]
+        let want: u64 = std.num.min(8192u64, out.len - at)
+        let n = std.os.recv(fd, mut tmp[0..want]) catch { std.os.Errno { .. } => return false }
+        if n == 0 { return false }
+        for i in 0..n { out[at + i] = tmp[i] }
+        at += n
+    }
+    true
+}
+
+priv fn recv_frame(fd: std.os.Fd) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
+    let hdr: [u8; 8] = [0; 8]
+    if !recv_exact(fd, mut hdr) { return .None }
+    let total: u64 = std.bytes.load_u64_le(hdr, 0)
+    if total > DAEMON_MAX_FRAME { return .None }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
+    let tmp: [u8; 8192] = [0; 8192]
+    while out.len() < total {
+        let want: u64 = std.num.min(8192u64, total - out.len())
+        let n = std.os.recv(fd, mut tmp[0..want]) catch { std.os.Errno { .. } => return .None }
+        if n == 0 { return .None }
+        out.push_bytes(tmp[0..n])
+    }
+    .Some(out)
+}
+
+priv fn send_frame(fd: std.os.Fd, payload: [u8]) -> bool needs { std.os.Libc } {
+    let hdr: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8u64)
+    hdr.push_u64_le(payload.len)
+    try {
+        std.os.send_all(fd, hdr.view_of())?
+        std.os.send_all(fd, payload)?
+        true
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+}
+
+/// Encode ranked paths as NUL-separated records.
+pub fn daemon_encode_paths(paths: Paths, hits: [fuzzy.Ranked]) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(paths.total_bytes() + hits.len)
+    for hit in hits {
+        out.push_bytes(paths.get(hit.index))
+        out.push_byte(0u8)
+    }
+    out
+}
+
+/// Decode NUL-separated path records into an arena.
+pub fn daemon_decode_paths(data: [u8]) -> Paths {
+    let out = Paths.new()
+    let at: u64 = 0
+    while at < data.len {
+        let end: u64 = std.bytes.find_byte(data, at, data.len, 0u8)
+        if end >= data.len { break }
+        if end > at { let _ = out.push(data[at..end]) }
+        at = end + 1
+    }
+    out
+}
+
+/// Query a live daemon. `None` means unavailable; `Some(empty)` is a valid no-match result.
+pub fn daemon_query(root: std.bytes.Bytes, query: str, cache_base: str) -> Option<Paths> needs { std.sys.Fs, std.os.Libc } {
+    let sock: str = daemon_socket_path(root, cache_base)
+    if sock.len == 0 { return .None }
+    let fd = std.os.unix_connect(sock) catch { std.os.Errno { .. } => return .None }
+    let msg: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8u64 + query.len)
+    msg.push_u64_le(query.len)
+    msg.push_str(query)
+    try {
+        std.os.send_all(fd, msg.view_of())?
+    } catch {
+        std.os.Errno { .. } => {
+            std.os.close_quiet(move fd)
+            return .None
+        },
+    }
+    let payload = recv_frame(fd)
+    std.os.close_quiet(move fd)
+    let .Some(data) = payload else { return .None }
+    .Some(daemon_decode_paths(data.view_of()))
+}
+
+priv fn remove_stale_socket(sock: str) -> bool needs { std.sys.Fs } {
+    let present: bool = try { std.sys.Fs.exists(sock)? } catch { std.sys.IoError { .. } => false }
+    if !present { return false }
+    try { std.sys.Fs.remove(sock)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn daemon_start(root: std.bytes.Bytes, cache_base: str) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc, walk.DarwinBulkSys }
+{
+    if cache_base.len == 0 { return 2 }
+    let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(root.view_of())) catch {
+        std.sys.IoError { .. } => return 2
+    }
+    if !(st.kind is std.sys.FileKind.Dir) { return 2 }
+    std.sys.Fs.make_dir_all(cache_base) ?? return 2
+    let sock: str = daemon_socket_path(root, cache_base)
+    if sock.len == 0 { return 2 }
+    let live = try {
+        let probe = std.os.unix_connect(sock)?
+        std.os.close_quiet(move probe)
+        true
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+    if live {
+        std.sys.Stdio.eprintln("fpt: daemon already running at $sock")
+        return 2
+    }
+    let _ = remove_stale_socket(sock)
+    let listener = std.os.unix_listen_with_mode(sock, 64i32, 0o600u32) catch { std.os.Errno { .. } => return 2 }
+    defer std.os.close_quiet(move listener)
+    let index_base: str = index_cache_base()
+    while true {
+        let accepted: Option<std.os.Fd> = try { Option.Some { value: std.os.unix_accept(listener)? } } catch { std.os.Errno { code } => {
+            if code == std.os.EINTR { continue }
+            Option.None {}
+        } }
+        let .Some(conn) = accepted else { break }
+        serve_connection(conn, root, index_base)
+        std.os.close_quiet(move conn)
+    }
+    0
+}
+
+priv fn serve_connection(conn: std.os.Fd, root: std.bytes.Bytes, index_base: str) needs { std.sys.Fs, std.sys.Env, std.os.Libc, walk.DarwinBulkSys } {
+    let .Some(frame) = recv_frame(conn) else { return }
+    let query: str = try {
+        std.bytes.to_str(frame.view_of())?
+    } catch {
+        std.Malformed { .. } => return,
+    }
+    let paths: Paths = match load_index(root, false, index_base) {
+        .Some(indexed) => indexed,
+        .None => build_index(root, false, index_base),
+    }
+    let frecency = FrecencyStore.load_for(root)
+    let hits = rank_boosted(paths, query, frecency.boosts(paths))
+    let payload = daemon_encode_paths(paths, hits.view_of())
+    let _ = send_frame(conn, payload.view_of())
+}

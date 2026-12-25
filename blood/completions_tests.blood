@@ -11,13 +11,14 @@ test "completion scripts cover implemented modes only" {
             assert script.contains("-l grep")
             assert script.contains("-l fuzzy-grep")
             assert script.contains("-l no-cache")
+            assert script.contains("-l serve")
         } else {
             assert script.contains("--filter")
             assert script.contains("--grep")
             assert script.contains("--fuzzy-grep")
             assert script.contains("--no-cache")
+            assert script.contains("--serve")
         }
-        assert !script.contains("--serve")
     }
     assert completion_script("powershell") is .None
 }

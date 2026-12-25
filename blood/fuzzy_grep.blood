@@ -37,7 +37,7 @@ pub fn fuzzy_grep(root: std.bytes.Bytes, paths: Paths, pattern: str, budget_ns: 
         if std.perf.now_ns() - started >= budget_ns { break }
         let full: std.bytes.Bytes = join_root(root, paths.get(file_id))
         let os_path = std.path.OsPath.from_bytes(full.view_of())
-        let st = std.sys.Fs.stat_follow_os(os_path.clone()) catch { std.sys.IoError { .. } => {
+        let st = std.sys.Fs.stat_follow_os(os_path) catch { std.sys.IoError { .. } => {
             file_id += 1
             continue
         } }

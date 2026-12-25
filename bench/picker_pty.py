@@ -20,9 +20,10 @@ def log_path(root, name):
 def run_case(blood, root, log, payload, settle=0):
     if settle:
         proc = subprocess.Popen(["script", "-qec", command(blood, root, log)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        time.sleep(settle)
         proc.stdin.write(payload)
         proc.stdin.flush()
-        time.sleep(settle)
+        time.sleep(0.3)
         proc.stdin.close()
         code = proc.wait(timeout=30)
         data = Path(log).read_bytes() if Path(log).exists() else proc.stdout.read() + proc.stderr.read()

@@ -5,6 +5,7 @@ priv const INDEX_MAGIC: str = "FPTIDX01"
 priv const STAMP_DIR: u8 = 0u8
 priv const STAMP_FILE: u8 = 1u8
 
+@derive(Copy)
 pub struct IndexInfo {
     pub paths: u64,
     pub bytes: u64,
@@ -60,9 +61,9 @@ pub fn index_path(root: std.bytes.Bytes, prefixed: bool, cache_base: str) -> str
 pub fn build_index(root: std.bytes.Bytes, prefixed: bool, cache_base: str) -> Paths
     needs { std.sys.Fs, std.os.Libc, walk.DarwinBulkSys }
 {
-    let paths = collect(root.clone(), WalkConfig.new(), prefixed)
+    let paths = collect(root, WalkConfig.new(), prefixed)
     if cache_base.len == 0 { return paths }
-    let cache_path: str = index_path(root.clone(), prefixed, cache_base)
+    let cache_path: str = index_path(root, prefixed, cache_base)
     if cache_path.len == 0 { return paths }
     let root_st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(root.view_of())) catch {
         std.sys.IoError { .. } => return paths
@@ -112,7 +113,7 @@ pub fn build_index(root: std.bytes.Bytes, prefixed: bool, cache_base: str) -> Pa
 /// Load a fresh index, or None when missing, damaged, or stale.
 pub fn load_index(root: std.bytes.Bytes, prefixed: bool, cache_base: str) -> Option<Paths> needs { std.sys.Fs } {
     if cache_base.len == 0 { return .None }
-    let cache_path: str = index_path(root.clone(), prefixed, cache_base)
+    let cache_path: str = index_path(root, prefixed, cache_base)
     if cache_path.len == 0 { return .None }
     let data: Vec<u8> = try { std.sys.Fs.read(cache_path)? } catch { std.sys.IoError { .. } => return .None }
     let bytes: [u8] = data.view_of()
