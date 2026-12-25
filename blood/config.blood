@@ -1,0 +1,70 @@
+/// Simple fpt configuration file and built-in presets.
+namespace fpt
+
+priv fn config_path() -> str needs { std.sys.Env } {
+    let base: str = match std.sys.Env.var("XDG_CONFIG_HOME") {
+        .Some(path) if path.len > 0 => path,
+        _ => {
+            let home: str = std.sys.Env.var("HOME") ?? ""
+            if home.len == 0 { return "" }
+            std.path.join(home, ".config")
+        },
+    }
+    std.path.join(base, "fpt/config")
+}
+
+priv fn apply_bool(value: str) -> Option<bool> {
+    if value == "1" || value == "true" || value == "yes" || value == "on" { return .Some(true) }
+    if value == "0" || value == "false" || value == "no" || value == "off" { return .Some(false) }
+    .None
+}
+
+pub fn apply_preset(mut o: Options, name: str) -> bool {
+    if name == "" || name == "files" || name == "default" { return true }
+    if name == "changed" {
+        o.git_status = true
+        o.status_filter = "changed"
+        return true
+    }
+    if name == "all" {
+        o.walk.hidden = true
+        o.walk.no_ignore = true
+        return true
+    }
+    if name == "git" {
+        o.git_status = true
+        return true
+    }
+    false
+}
+
+pub fn apply_config_defaults(mut o: Options) needs { std.sys.Fs, std.sys.Env } {
+    let path = config_path()
+    if path.len > 0 {
+        let maybe_data: Option<Vec<u8>> = try {
+            Option.Some { value: std.sys.Fs.read(path)? }
+        } catch {
+            std.sys.IoError { .. } => Option.None {},
+        }
+        if maybe_data is .Some(data) {
+            let text: str = std.text.from_utf8_lossy(data.view_of())
+            let lines: Vec<str> = text.split("\n")
+            for raw_line in lines {
+                let line: str = raw_line.trim()
+                if line.len == 0 || line.starts_with("#") { continue }
+                let eq = std.bytes.find_byte(std.bytes.of_str(line).view_of(), 0u64, line.len, '=')
+                if eq >= line.len { continue }
+                let key: str = line[0..eq].trim()
+                let value: str = line[eq + 1u64..line.len].trim()
+                if key == "hidden" { o.walk.hidden = apply_bool(value) ?? o.walk.hidden }
+                else if key == "no_ignore" { o.walk.no_ignore = apply_bool(value) ?? o.walk.no_ignore }
+                else if key == "git_status" { o.git_status = apply_bool(value) ?? o.git_status }
+                else if key == "preset" && o.preset.len == 0 { o.preset = value }
+                else if key == "status" { o.status_filter = value }
+            }
+        }
+    }
+    if o.preset.len > 0 {
+        let _ = apply_preset(mut o, o.preset)
+    }
+}
