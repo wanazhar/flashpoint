@@ -69,38 +69,79 @@ priv fn match_one(tok: Tok, text: [u8], pos: u64, ignore_case: bool) -> Option<u
     }
 }
 
-priv fn match_tokens(toks: [Tok], ti: u64, text: [u8], pos: u64, ignore_case: bool) -> Option<u64> {
-    if ti >= toks.len { return .Some(pos) }
-    let tok = toks[ti]
-    if tok.min == 1u64 && tok.max == 1u64 {
-        let next: u64 = match match_one(tok, text, pos, ignore_case) {
-            .Some(v) => v,
-            .None => return .None,
-        }
-        return match_tokens(toks, ti + 1, text, next, ignore_case)
+/// Plain sequences need only a cursor, regardless of pattern length.
+priv fn match_sequence(toks: [Tok], text: [u8], start: u64, ignore_case: bool) -> Option<u64> {
+    let at = start
+    for tok in toks {
+        at = match_one(tok, text, at, ignore_case) ?? return .None
     }
-    let max: u64 = if tok.max == u64.MAX { text.len - pos + 1 } else { tok.max }
-    let count: u64 = 0u64
-    let cur: u64 = pos
-    while count < max {
-        let next_opt = match_one(tok, text, cur, ignore_case)
-        if next_opt is .None { break }
-        let .Some(next) = next_opt else { break }
-        if next == cur { break }
-        count += 1
-        cur = next
-    }
-    if count < tok.min { return .None }
-    let k: u64 = count
-    while k >= tok.min {
-        if match_tokens(toks, ti + 1, text, pos + k, ignore_case) is .Some(end) { return .Some(end) }
-        if k == 0u64 { break }
-        k -= 1
-    }
-    .None
+    .Some(at)
 }
 
-priv fn regex_find(re: Regex, text: [u8], from: u64) -> Option<(u64, u64)> {
+/// Each suffix row maps a byte position to its greedy end, or MAX on failure.
+/// Compute each (token, position) once instead of recursively trying partitions.
+/// Reuse the result across all successive matches on this subject.
+priv fn regex_ends(re: Regex, text: [u8]) -> Vec<u64> {
+    let quantified: bool = false
+    for alt in re.alts {
+        for t in alt {
+            if t.min != 1 || t.max != 1 { quantified = true; break }
+        }
+    }
+    if !quantified { return [] }
+    let ends: Vec<u64> = Vec.with_capacity(text.len + 1)
+    let suffix: Vec<u64> = Vec.with_capacity(text.len + 1)
+    let row: Vec<u64> = Vec.with_capacity(text.len + 1)
+    for i in 0..(text.len + 1) {
+        ends.push(u64.MAX)
+        suffix.push(i)
+        row.push(u64.MAX)
+    }
+    for alt in re.alts {
+        for i in 0..suffix.len() { suffix[i] = i }
+        let ti = alt.len()
+        while ti > 0 {
+            ti -= 1
+            let tok = alt[ti]
+            let pos = text.len + 1
+            let run: u64 = 0
+            let star: u64 = u64.MAX
+            while pos > 0 {
+                pos -= 1
+                let next = match_one(tok, text, pos, re.ignore_case) ?? u64.MAX
+                if tok.min == 1 && tok.max == 1 {
+                    row[pos] = if next == u64.MAX { u64.MAX } else { suffix[next] }
+                    continue
+                }
+                let consumes = next == pos + 1
+                if tok.min == tok.max {
+                    run = if consumes { run + 1 } else { 0u64 }
+                    row[pos] = if run >= tok.min { suffix[pos + tok.min] } else { u64.MAX }
+                } else {
+                    // For ? take one byte at most. For * and + prefer the
+                    // longest successful continuation including the next byte.
+                    let longer = if !consumes { u64.MAX } else if tok.max == 1 { suffix[next] } else { star }
+                    star = if longer != u64.MAX { longer } else { suffix[pos] }
+                    row[pos] = if tok.min == 0 { star } else { longer }
+                }
+            }
+            std.mem.swap(mut row, mut suffix)
+        }
+        // Earlier alternatives win ties at the same starting byte.
+        for i in 0..ends.len() {
+            if ends[i] == u64.MAX { ends[i] = suffix[i] }
+        }
+    }
+    ends
+}
+
+priv fn regex_find(re: Regex, text: [u8], from: u64, ends: [u64]) -> Option<(u64, u64)> {
+    if ends.len > 0 {
+        for i in from..ends.len {
+            if ends[i] != u64.MAX { return .Some((i, ends[i])) }
+        }
+        return .None
+    }
     let start: u64 = from
     while start <= text.len {
         let candidate: u64 = if re.first_lit is .Some(ch) {
@@ -116,7 +157,7 @@ priv fn regex_find(re: Regex, text: [u8], from: u64) -> Option<(u64, u64)> {
         } else { start }
         if candidate < start { return .None }
         for alt in re.alts {
-            if match_tokens(alt.view_of(), 0u64, text, candidate, re.ignore_case) is .Some(end) {
+            if match_sequence(alt.view_of(), text, candidate, re.ignore_case) is .Some(end) {
                 return .Some((candidate, end))
             }
         }
@@ -326,8 +367,9 @@ priv fn find_matches(re: Regex, text: [u8], word: bool) -> Vec<(u64, u64)> {
     if re.all_literal { return literal_matches(re, text, word) }
     let out: Vec<(u64, u64)> = []
     let from: u64 = 0
+    let ends = regex_ends(re, text)
     while from <= text.len {
-        let found = regex_find(re, text, from)
+        let found = regex_find(re, text, from, ends.view_of())
         if found is .None { break }
         let .Some((s, e)) = found else { break }
         let accept: bool = if word {
