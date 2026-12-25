@@ -154,3 +154,23 @@ when the PTY receives both the new query and the expected hit count in one
 frame. This includes background ranking and excludes terminal display time.
 The three prefixes narrow quickly. Broad queries and real repositories with
 large files can behave differently.
+
+### Release baseline for the edit workload
+
+[Release samples](../bench/results/release-6003ef8.json) use the same 10,003
+files and ten rounds as above on Linux aarch64 at 6003ef8 (identical source
+tree to 097b43a). Build with Blood 0.0.22 and
+`blood build --release --opt 3 --lto thin -o fpt`. The first search is a
+single observation. Repeat the entire run for comparisons on a different host.
+
+| Operation | Median ms | p95 ms |
+|---|---:|---:|
+| first_search | 155.43 | 155.43 |
+| repeat | 17.07 | 21.55 |
+| after_edit | 65.20 | 129.91 |
+| after_add | 155.27 | 257.52 |
+| after_delete | 153.28 | 157.32 |
+| picker_open | 3.43 | 4.35 |
+| rank_1 | 16.33 | 16.70 |
+| rank_2 | 16.34 | 16.80 |
+| rank_3 | 16.30 | 16.39 |
