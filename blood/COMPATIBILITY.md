@@ -10,7 +10,7 @@
 | Filter cache | Content/file-identity keyed; pre-read hit; `FPT_CACHE_MAX_BYTES` eviction |
 | Grep cache | Invocation-keyed; ordered path list checked against fresh index plus per-file length, mtime, and inode validation. Only complete scans are cached using pre-read identities |
 | Content search | Literal search and a byte-oriented regex subset; see below |
-| Capture groups / PCRE | No capture groups or PCRE2 support. Both `$0` and `$1` expand to the whole match |
+| Capture groups / PCRE | Numbered and named groups, `$N` / `$name` replacements, numeric and named backreferences, and lookahead/lookbehind assertions are supported |
 | JSON output | `begin`, `match`, `end`, and `summary` records compatible with tested fixtures |
 | Interactive picker | Async ranking and previews, multi-select, help, mouse, and preview scrolling |
 | Git status | Native `.git/index` v2/v3 plus worktree metadata: staged additions, modifications, deletions and type changes against `HEAD` from loose or packed objects; worktree modifications, deletions, type changes, and untracked files |
@@ -26,7 +26,8 @@
   apply to atoms or parenthesized groups.
 - `\p{L}`, `\p{N}`, `\w`, `\b`, and `-w` decode UTF-8 scalar values and use
   Unicode alphabetic and numeric classes, with ASCII `_` also a word character.
-  Malformed UTF-8 bytes remain word bytes for boundaries but do not match `\p{L}`, `\p{N}`, or `\w`.
+  Malformed UTF-8 bytes remain word bytes for boundaries but do not match
+  `\p{L}`, `\p{N}`, or `\w`.
 - Parenthesized groups capture numbered spans for `$N` replacement; named groups
   support `$name` / `${name}` replacement. Numeric and named backreferences use
   `\1` and `\k<name>`. Lookahead and lookbehind assertions use `(?=...)`,
