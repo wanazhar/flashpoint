@@ -1,51 +1,124 @@
-# fpt — fuzzy file finder and content search
+<div align="center">
 
-`fpt` is a fast, dependency-free file finder and content search tool. The
-primary implementation is a pure Blood rewrite in [`blood/`](blood/). The
-original Rust workspace remains in the repository as a behavioral and
-performance reference.
+# 🩸 fpt
 
-## What it does
+### The pure-Blood fuzzy file finder and content search
 
-- Fuzzy path search with Nucleo-style query atoms and smart normalization.
-- Fast flat filtering of large candidate lists with persistent result caching.
-- Path listing and filtering with hidden/ignore, depth, type, extension, glob,
-  and symlink options.
-- Native content search with a local regex engine, context, counts, inversion,
-  replacement, only-matching, vimgrep, JSON, and binary handling.
-- Persistent memory-mapped path index and trigram Bloom content index.
-- Resident Unix-socket daemon with automatic client fallback.
-- Interactive terminal picker with async ranking, file previews, multi-select,
-  help, and preview scrolling.
-- Native git status annotations without spawning `git`.
-- Shell completions for bash, zsh, fish, and PowerShell.
-- No external Blood packages, no C sources, and no external runtime executables.
+*Fast, raw-byte-safe, dependency-free. No external Blood packages. No C. No runtime subprocesses.*
 
-## Quick start
+![Blood](https://img.shields.io/badge/Blood-0.0.22-8B0000?style=flat-square&labelColor=1a0000)
+![Dependencies](https://img.shields.io/badge/dependencies-zero-8B0000?style=flat-square&labelColor=1a0000)
+![Runtime](https://img.shields.io/badge/runtime-subprocess--free-8B0000?style=flat-square&labelColor=1a0000)
+![Platform](https://img.shields.io/badge/verified-Linux%20aarch64-8B0000?style=flat-square&labelColor=1a0000)
+
+```text
+          ▄███▄
+         ███████
+        █████████
+        █████████
+         ███████
+          ▀███▀
+       f p t   /   f l a s h p o i n t
+```
+
+</div>
+
+`fpt` is a fast file finder and content search tool rewritten from scratch in
+[Blood](https://github.com/anomalyco/blood). The original Rust workspace stays
+in the repository as a behavioral and performance reference.
+
+---
+
+## ⚡ Quick start
 
 ```sh
 cd blood
 blood build --release --opt 3 --lto thin -o fpt
 
-./fpt                   # interactive picker on a TTY
-./fpt PATTERN           # ranked path search
-./fpt --filter PATTERN  # filter stdin candidates
-./fpt --list [ROOT]     # list searchable files
-./fpt --grep PATTERN    # ripgrep-style content search
-./fpt --fuzzy-grep PATTERN
-./fpt --index [ROOT]    # build path and content indexes
-./fpt --info [ROOT]     # show index and cache statistics
-./fpt --forget [ROOT]   # remove indexes and caches
+./fpt                     # interactive picker on a TTY
+./fpt PATTERN             # ranked path search
+./fpt --filter PATTERN    # filter stdin candidates
+./fpt --list [ROOT]       # list searchable files
+./fpt --grep PATTERN      # ripgrep-style content search
+./fpt --fuzzy-grep PAT    # time-budgeted fuzzy content search
+./fpt --index [ROOT]      # build path + content indexes
+./fpt --info [ROOT]       # inspect indexes and caches
+./fpt --forget [ROOT]     # clear indexes and caches
 ```
 
-Build requirements: the Blood compiler (`blood` on `PATH`) and its standard
-library. The package has no package dependencies.
+Build requirement: the Blood compiler (`>= 0.0.22`) on `PATH`. Nothing else.
 
-## Verification
+---
 
-Run from `blood/`:
+## 🩸 Why fpt
+
+|  |  |
+|---|---|
+| 🚀 **Fast where it matters** | Warm flat filtering is ~28x faster than Rust Flashpoint and ~68x faster than `fzf --filter` on the 1M-path corpus. |
+| 🧬 **Pure Blood native** | Matcher, walker, globs, content search, regex engine, indexes, daemon, terminal UI, git status, and caches are all implemented locally in Blood. |
+| 🗑 **Zero external dependencies** | `blood/package.blood` has `deps: []`, `grants: []`, `ffi: Ffi {}`. No C sources. |
+| 🔐 **Raw-byte safe** | Invalid UTF-8 paths, raw stdin records, NUL output, and non-UTF-8 directory entries are preserved end to end. |
+| 🧠 **Smart matching** | Nucleo-style atoms, fuzzy subsequences, smart case, negation, escaped markers, and 453-scalar smart normalization. |
+| 📦 **Offline indexes** | Memory-mapped path index and trigram Bloom content index with validated caches. |
+| 👻 **Resident daemon** | Unix-socket query server with automatic staleness refresh and silent client fallback. |
+| 🖥 **Native picker** | Async ranking and previews, multi-select, help, mouse support, and preview scrolling. |
+| 🌿 **Native git status** | Parsed from `.git/index` and worktree metadata without spawning `git`. |
+
+---
+
+## 📊 Scoreboard
+
+Measured on Linux aarch64, 2 vCPU, shared host. Full tables and raw records live in
+[`blood/PERFORMANCE.md`](blood/PERFORMANCE.md).
+
+| Benchmark | fpt | Baseline | Result |
+|---|---:|---:|---:|
+| Warm filter geomean, 1M paths | **~17–21 ms** | Rust ~213–318 ms | **~27x** |
+| Warm filter geomean vs `fzf --filter` | **~2–16 ms** | fzf ~239–759 ms | **~68x** |
+| Cold filter geomean | — | Rust — | **~1.5x** |
+| `--list /usr/include` | **3.3 ms** | `find` 10.4 ms | **3.16x** |
+| `--grep main /usr/include` (indexed) | **38.6 ms** | `rg` 54.4 ms | **1.41x** |
+| Warm `--grep main /usr/include` | **11.6 ms** | `rg` 54.4 ms | **4.68x** |
+
+![filter race](https://img.shields.io/badge/R1%20filter%20race-warm%20%2F%20uncached%20separate-8B0000?style=flat-square&labelColor=1a0000)
+Warm throughput relies on persistent result caches and is most useful for repeated
+queries against an unchanged input file.
+
+---
+
+## 🧰 Command surface
+
+```text
+fpt                        interactive picker on a TTY
+fpt PATTERN                ranked path search
+fpt --filter PATTERN       filter stdin candidates, or search cwd on a TTY
+fpt --grep [OPTS] PATTERN  native content search
+fpt --fuzzy-grep PATTERN   converge-time fuzzy content search
+fpt --list [ROOT]          list searchable files
+fpt --stdin --filter PAT   force stdin filter mode
+fpt --index [ROOT]         build path + content indexes
+fpt --info [ROOT]          inspect index and cache stats
+fpt --forget [ROOT]        remove indexes and caches
+fpt --serve [ROOT]         run the resident path daemon
+fpt --completions SHELL    bash, zsh, fish, or PowerShell completions
+```
+
+Path filters: `-H/--hidden`, `-I/--no-ignore`, `-d/--max-depth`,
+`-t/--type`, `-L/--follow`, `-e/--extension`, `-E/--exclude`, `-g/--glob`,
+`--iglob`, `--and-glob`, `--no-glob`, `-0/--null`, `--json-lines`,
+`--git-status`, `--index-local`.
+
+Content flags include literal, regex, ignore-case, word, invert, context,
+count, files-with-matches, only-matching, vimgrep, JSON, replacement,
+multiple `-e`, `-m`, `--hidden`, `--no-ignore`, globs, and common
+ripgrep-compatible formatting switches.
+
+---
+
+## 🧪 Verification
 
 ```sh
+cd blood
 blood check
 blood test
 blood build --release --opt 3 --lto thin -o fpt
@@ -61,15 +134,25 @@ python3 bench/picker_pty.py --blood blood/fpt
 python3 bench/all_tools.py
 ```
 
-## Current scope
+---
 
-- Verified on Linux aarch64.
-- Zero external command executions in the Blood sources.
-- `--grep` implements a practical ripgrep-compatible subset; it is not full
-  PCRE2, and staged-vs-`HEAD` git status is still pending native object/pack
-  decoding.
-- Cross-platform support is intentionally out of scope for now.
+## 🩸 Scope and limits
 
-See [`blood/README.md`](blood/README.md) for features and architecture,
-[`blood/PERFORMANCE.md`](blood/PERFORMANCE.md) for measurements, and
-[`blood/COMPATIBILITY.md`](blood/COMPATIBILITY.md) for the compatibility matrix.
+- Linux aarch64 is verified; other platforms are intentionally out of scope for now.
+- `--grep` implements a practical ripgrep-compatible subset, not full PCRE2.
+- Native git status handles worktree modifications, deletions, type changes,
+  and untracked files; staged-vs-`HEAD` object/pack decoding is not yet implemented.
+- No external executables are invoked by `fpt` itself. `release.sh` uses host
+  `tar`/`sha256sum` for packaging, and editor/shell integrations invoke `fpt`.
+
+Full compatibility matrix: [`blood/COMPATIBILITY.md`](blood/COMPATIBILITY.md).  
+Release checklist: [`blood/RELEASE.md`](blood/RELEASE.md).  
+Contributor guide: [`blood/AGENTS.md`](blood/AGENTS.md).
+
+---
+
+<div align="center">
+
+### 🩸 fpt — find fast. stay pure.
+
+</div>
