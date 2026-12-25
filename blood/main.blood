@@ -52,6 +52,7 @@ priv struct Cli {
     @cli.Command(short: "I", alias: "unrestricted", help: "do not read ignore files") no_ignore: bool,
     @cli.Command(short: "d", value_name: "DEPTH", help: "maximum directory depth") max_depth: Option<u64>,
     @cli.Command(short: "t", value_name: "TYPE", help: "filter by type: file, dir, symlink, executable, empty") type_name: Option<str>,
+    @cli.Command(short: "L", help: "follow symbolic links while walking") follow: bool,
     @cli.Command(short: "e", value_name: "EXT", help: "filter by extension, case-insensitive (repeatable)") extension: Vec<str>,
     @cli.Command(short: "E", alias: "glob-exclude", value_name: "GLOB", help: "exclude paths matching GLOB (repeatable)") exclude: Vec<str>,
     @cli.Command(short: "g", value_name: "GLOB", help: "include paths matching GLOB; !GLOB excludes (repeatable)") glob: Vec<str>,
@@ -130,6 +131,7 @@ pub fn parse_args_bytes(raw_args: [std.bytes.Bytes]) -> Options fails { Fault } 
     o.walk.no_ignore = c.no_ignore
     o.walk.max_depth = c.max_depth
     o.walk.extensions = c.extension
+    o.walk.follow_links = c.follow
     if c.type_name is .Some(name) {
         let .Some(kind) = file_type_of(name) else {
             fail Fault.Usage { message: "fpt: unknown file type '$name'; supports file, dir, symlink, executable, empty" }

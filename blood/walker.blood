@@ -18,6 +18,7 @@ pub struct WalkConfig {
     excludes: Vec<str> = [],
     includes: Vec<str> = [],
     file_type: Option<FileType> = .None,
+    follow_links: bool = false,
 }
 
 pub fn WalkConfig.new() -> WalkConfig { WalkConfig {} }
@@ -27,7 +28,7 @@ pub fn WalkConfig.new() -> WalkConfig { WalkConfig {} }
 pub fn WalkConfig.is_default(c: WalkConfig) -> bool {
     !c.hidden && !c.no_ignore && c.max_depth is .None
         && c.extensions.len() == 0 && c.excludes.len() == 0 && c.includes.len() == 0
-        && c.file_type is .None
+        && c.file_type is .None && !c.follow_links
 }
 
 pub fn file_type_of(text: str) -> Option<FileType> {
@@ -40,20 +41,20 @@ pub fn file_type_of(text: str) -> Option<FileType> {
     .None
 }
 
-priv fn wants_entry(entry: walk.RawEntry, kind: Option<FileType>) -> bool needs { std.sys.Fs } {
-    let is_dir: bool = entry.kind is std.sys.FileKind.Dir
-    match kind {
-        .None => entry.kind is std.sys.FileKind.File,
-        .Some(.File) => entry.kind is std.sys.FileKind.File,
+priv fn wants_entry(entry: walk.RawEntry, actual: std.sys.FileKind, filter: Option<FileType>) -> bool needs { std.sys.Fs } {
+    let is_dir: bool = actual is std.sys.FileKind.Dir
+    match filter {
+        .None => actual is std.sys.FileKind.File,
+        .Some(.File) => actual is std.sys.FileKind.File,
         .Some(.Directory) => is_dir,
-        .Some(.Symlink) => entry.kind is std.sys.FileKind.Symlink,
+        .Some(.Symlink) => actual is std.sys.FileKind.Symlink,
         .Some(.Executable) => {
-            if !(entry.kind is std.sys.FileKind.File) { return false }
+            if !(actual is std.sys.FileKind.File) { return false }
             let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(entry.path.view_of())) catch { std.sys.IoError { .. } => return false }
             (st.mode & 0o111u16) != 0u16
         },
         .Some(.Empty) => {
-            let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(entry.path.view_of())) catch { std.sys.IoError { .. } => return false }
+            let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(entry.path.view_of())) catch { std.sys.IoError { .. } => return false }
             if st.len == 0u64 { return true }
             if is_dir {
                 let list = std.sys.Fs.list(std.text.from_utf8_lossy(entry.path.view_of())) catch { std.sys.IoError { .. } => return false }
@@ -62,6 +63,26 @@ priv fn wants_entry(entry: walk.RawEntry, kind: Option<FileType>) -> bool needs 
             false
         },
     }
+}
+
+priv fn dir_identity(path: [u8], follow: bool) -> Option<str> needs { std.sys.Fs } {
+    let p = std.path.OsPath.from_bytes(path)
+    let st = if follow {
+        std.sys.Fs.stat_follow_os(p) catch { std.sys.IoError { .. } => return .None }
+    } else {
+        std.sys.Fs.stat_os(p) catch { std.sys.IoError { .. } => return .None }
+    }
+    if !(st.kind is std.sys.FileKind.Dir) { return .None }
+    .Some("${st.dev}:${st.inode}")
+}
+
+priv fn join_rel(prefix: [u8], rel: [u8]) -> std.bytes.Bytes {
+    if prefix.len == 0 { return std.bytes.Bytes.from_vec(rel.to_vec()) }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(prefix.len + rel.len + 1)
+    out.push_bytes(prefix)
+    if prefix[prefix.len - 1] != '/' { out.push_byte('/') }
+    out.push_bytes(rel)
+    out
 }
 
 priv struct ExcludedDir {
@@ -130,41 +151,79 @@ priv fn included(candidate: [u8], name: [u8], patterns: [str]) -> bool {
     false
 }
 
-/// Collect regular files. Explicit-root listings match and emit the prefixed path;
-/// ordinary searches match and emit root-relative paths.
-pub fn collect(root: std.bytes.Bytes, config: WalkConfig, prefixed: bool) -> Paths
+priv fn walk_into(root: std.bytes.Bytes, prefix_rel: std.bytes.Bytes, depth_base: u64, config: WalkConfig, prefixed: bool, mut visited: Map<str, bool>, mut paths: Paths)
     needs { std.sys.Fs, std.os.Libc, walk.DarwinBulkSys }
 {
+    let remaining: Option<u64> = match config.max_depth {
+        .Some(md) => if md <= depth_base { return } else { .Some(md - depth_base) },
+        .None => .None,
+    }
     let roots: Vec<std.bytes.Bytes> = [root.clone()]
     let opts = walk.RawOptions.new(roots)
     opts.hidden = config.hidden
     opts.no_ignore = config.no_ignore
-    opts.max_depth = config.max_depth
+    opts.max_depth = remaining
     // Flashpoint shares .ignore and .gitignore, but does not register ripgrep's private file.
     opts.tool = walk.ToolIgnore.FdIgnore
     let w = walk.RawWalk.new(opts)
-    let paths = Paths.new()
     let blocked: Vec<ExcludedDir> = []
     while w.next() is .Some(entry) {
-        while blocked.len() > 0 && entry.depth <= blocked[blocked.len() - 1].depth {
+        let depth: u64 = depth_base + entry.depth
+        while blocked.len() > 0 && depth <= blocked[blocked.len() - 1].depth {
             blocked.truncate(blocked.len() - 1)
         }
         if blocked.len() > 0 { continue }
 
-        let candidate: [u8] = if prefixed { entry.path.view_of() } else { entry.rel.view_of() }
-        if excluded(candidate, entry.name.view_of(), config.excludes.view_of()) {
-            if entry.kind is std.sys.FileKind.Dir {
-                blocked.push(ExcludedDir { rel: entry.rel.clone(), depth: entry.depth })
-            }
+        let candidate: std.bytes.Bytes = if prefixed { entry.path.clone() } else { join_rel(prefix_rel.view_of(), entry.rel.view_of()) }
+        let actual: std.sys.FileKind = entry.kind
+        if config.follow_links && actual is std.sys.FileKind.Symlink {
+            let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(entry.path.view_of())) catch { std.sys.IoError { .. } => continue }
+            actual = st.kind
+        }
+        if excluded(candidate.view_of(), entry.name.view_of(), config.excludes.view_of()) {
+            if actual is std.sys.FileKind.Dir { blocked.push(ExcludedDir { rel: entry.rel.clone(), depth }) }
             continue
         }
-        let is_dir: bool = entry.kind is std.sys.FileKind.Dir
+        let is_dir: bool = actual is std.sys.FileKind.Dir
         if !is_dir {
             if !extension_matches(entry.name.view_of(), config.extensions.view_of()) { continue }
-            if !included(candidate, entry.name.view_of(), config.includes.view_of()) { continue }
+            if !included(candidate.view_of(), entry.name.view_of(), config.includes.view_of()) { continue }
         }
-        if !wants_entry(entry, config.file_type) { continue }
-        let _ = paths.push(candidate)
+        if config.follow_links {
+            if entry.kind is std.sys.FileKind.Symlink && actual is std.sys.FileKind.Dir {
+                if dir_identity(entry.path.view_of(), true) is .Some(key) {
+                    if visited.get_view(key) is .None {
+                        visited.insert(key, true)
+                        if wants_entry(entry, actual, config.file_type) { let _ = paths.push(candidate.view_of()) }
+                        if config.max_depth is .None || depth < (config.max_depth ?? 0u64) {
+                            walk_into(entry.path.clone(), candidate, depth, config, prefixed, mut visited, mut paths)
+                        }
+                    }
+                }
+                continue
+            }
+            if entry.kind is std.sys.FileKind.Dir {
+                if dir_identity(entry.path.view_of(), false) is .Some(key) {
+                    if visited.get_view(key) is .Some(_) { continue }
+                    visited.insert(key, true)
+                }
+            }
+        }
+        if !wants_entry(entry, actual, config.file_type) { continue }
+        let _ = paths.push(candidate.view_of())
     }
+}
+
+/// Collect files. Explicit-root listings match and emit the prefixed path;
+/// ordinary searches match and emit root-relative paths.
+pub fn collect(root: std.bytes.Bytes, config: WalkConfig, prefixed: bool) -> Paths
+    needs { std.sys.Fs, std.os.Libc, walk.DarwinBulkSys }
+{
+    let paths = Paths.new()
+    let visited: Map<str, bool> = Map.new()
+    if config.follow_links {
+        if dir_identity(root.view_of(), true) is .Some(key) { visited.insert(key, true) }
+    }
+    walk_into(root, std.bytes.Bytes.new(), 0u64, config, prefixed, mut visited, mut paths)
     paths
 }

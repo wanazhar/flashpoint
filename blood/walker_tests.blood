@@ -121,6 +121,31 @@ test "walk filters files directories symlinks executables and empty entries" {
     }
 }
 
+test "walk follows symlinked files and directories without looping" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, walk.DarwinBulkSys } {
+        let tmp = std.r#test.TempDir.with_prefix("fpt-follow")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root: str = tmp.path()
+        std.sys.Fs.make_dir_all(std.path.join(root, "real/sub"))?
+        std.sys.Fs.write(std.path.join(root, "real/a.rs"), b"x")?
+        std.sys.Fs.write(std.path.join(root, "real/sub/b.rs"), b"x")?
+        std.sys.Fs.symlink(std.path.join(root, "real"), std.path.join(root, "linkdir"))?
+        std.sys.Fs.symlink(std.path.join(root, "real/a.rs"), std.path.join(root, "linkfile.rs"))?
+        std.sys.Fs.symlink(std.path.join(root, "."), std.path.join(root, "loop"))?
+        let raw = std.bytes.Bytes.from_vec(std.bytes.of_str(root))
+        let plain = collect(raw, WalkConfig.new(), false)
+        assert !has_path(plain, b"linkdir/a.rs") && !has_path(plain, b"linkfile.rs")
+        let followed = WalkConfig.new()
+        followed.follow_links = true
+        let f = collect(raw, followed, false)
+        assert has_path(f, b"linkdir/a.rs")
+        assert has_path(f, b"linkdir/sub/b.rs")
+        assert has_path(f, b"linkfile.rs")
+        assert has_path(f, b"real/a.rs")
+        assert f.len() == 5
+    }
+}
+
 test "walk CLI globs cross directories and never reinclude exclusions" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, walk.DarwinBulkSys } {
         let tmp = std.r#test.TempDir.with_prefix("fpt-globs")?

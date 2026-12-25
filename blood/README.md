@@ -33,7 +33,7 @@ Also implemented:
 - Raw POSIX path bytes, including invalid UTF-8 and NUL bytes in stdin candidates.
 - Nucleo-style query atoms: fuzzy, substring, prefix, suffix, exact, negation, and escaped markers.
 - Empty-query passthrough and source-dependent tie-breaking.
-- `-H`/`--hidden`, `-I`/`--no-ignore`, `-d`/`--max-depth`, `-t`/`--type` (`file`, `dir`, `symlink`, `executable`, `empty`), `-e`/`--extension`, `-E`/`--exclude`, `-g`/`--glob`, `--and-glob`, and `--no-glob`.
+- `-H`/`--hidden`, `-I`/`--no-ignore`, `-d`/`--max-depth`, `-t`/`--type` (`file`, `dir`, `symlink`, `executable`, `empty`), `-L`/`--follow` (loop-safe symlink following), `-e`/`--extension`, `-E`/`--exclude`, `-g`/`--glob`, `--and-glob`, and `--no-glob`.
 - Time-budgeted fuzzy content search (`--fuzzy-grep`) with raw `path:line:text` output, binary skipping, and index-backed file candidates.
 - Resident Unix-socket daemon (`--serve`) serving ranked paths from a shared in-memory index, with stale-index refresh and automatic client fallback.
 - Persistent path index with `--index`/`--refresh`, `--forget`, `--info`, and `--no-index`; automatically used by default-config search and the interactive picker when fresh.
@@ -77,7 +77,7 @@ Six accepted attempts landed: flat scanning, byte-search primitives, parallel ch
 
 ## Deferred subsystems
 
-The memory-mapped path index, content index, incremental query sessions, and symlink following have not been rewritten. Unsupported modes are rejected rather than advertised as working.
+The memory-mapped path index, content index, and full editor integration have not been rewritten. Unsupported modes are rejected rather than advertised as working.
 
 ## Layout
 
