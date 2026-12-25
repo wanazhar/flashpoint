@@ -64,7 +64,7 @@ def main():
         errors += int(not ok)
         print("PASS" if ok else "FAIL", "escape cancels without accepted output", code)
 
-        code, out = run_case(blood, root, log_path(root, "ctrl-c"), b"\x03")
+        code, out = run_case(blood, root, log_path(root, "ctrl-c"), b"\x03", settle=1)
         ok = b"\x1b[?1049lmain.rs\r\n" not in out
         errors += int(not ok)
         print("PASS" if ok else "FAIL", "ctrl-c leaves without accepted output", code)

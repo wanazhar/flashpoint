@@ -1,0 +1,23 @@
+namespace fpt
+
+test "rank channel keeps only the newest pending query" {
+    let ch = std.sync.Channel.new<str>(1)
+    defer std.sync.Channel.release(ch)
+    rank_send_latest(ch, "old")
+    rank_send_latest(ch, "newer")
+    assert ch.recv()? == "newer"
+}
+
+test "picker applies only results for the current query" {
+    let picker = PickerState.new(move picker_paths(["gamma", "beta"]))
+    let _ = picker.handle_key(picker_key('g'))
+    assert picker.query() == "g"
+    let _ = picker.handle_key(picker_key('a'))
+    assert picker.query() == "ga"
+    picker.apply_rank("g", [fuzzy.Ranked { index: 1, score: 1 }])
+    assert picker.hits().is_empty() == false
+    assert picker.hits().len() == 2
+    picker.apply_rank("ga", [fuzzy.Ranked { index: 0, score: 2 }])
+    assert picker.hits().len() == 1
+    assert picker.hits()[0].index == 0
+}

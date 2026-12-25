@@ -35,6 +35,7 @@ Also implemented:
 - `-H`/`--hidden`, `-I`/`--no-ignore`, `-d`/`--max-depth`, `-e`/`--extension`, `-E`/`--exclude`, `-g`/`--glob`, `--and-glob`, and `--no-glob`.
 - `-0`/`--null`, `--json-lines`, `--no-index`, `--no-cache`, `--help`, and `--version`.
 - Interactive query editing, navigation, ranked results, stable multi-select IDs, help, bounded file previews, and raw-byte accept/cancel output.
+- Background ranking with newest-query coalescing, stale-result rejection, UI wakeups, and close-then-cancel worker shutdown.
 - Exit `0` on matches, `1` on no search matches, and `2` on usage or I/O errors. Broken output pipes exit successfully.
 
 `--filter` emits raw LF- or NUL-delimited records. `--json-lines` applies to list and ordinary path-search output.
@@ -71,7 +72,7 @@ Six accepted attempts landed: flat scanning, byte-search primitives, parallel ch
 
 ## Deferred subsystems
 
-The mmap path index, content index, fuzzy grep, daemon, frecency, incremental query sessions, git annotations, asynchronous ranking, shell completions, symlink following, and file-type filters have not been rewritten. Unsupported modes are rejected rather than advertised as working.
+The mmap path index, content index, fuzzy grep, daemon, frecency, incremental query sessions, git annotations, shell completions, symlink following, and file-type filters have not been rewritten. Unsupported modes are rejected rather than advertised as working.
 
 ## Layout
 
@@ -84,6 +85,8 @@ The mmap path index, content index, fuzzy grep, daemon, frecency, incremental qu
 - `walker.blood`: raw directory traversal and path filters.
 - `main.blood`: typed CLI, output, process exit behavior, and system layers.
 - `picker.blood`: headless interactive state and retained-frame rendering.
-- `interactive.blood`: hosted terminal loop and accepted-path output.
+- `interactive.blood`: explicit hosted event loop and accepted-path output.
+- `grid_picker.blood`: direct terminal-grid rendering without layout-settling churn.
+- `rank_worker.blood`: bounded background query ranking and wake-on-result.
 - `preview.blood`: bounded raw-path preview loading.
 - `*_tests.blood`: unit and real-filesystem integration tests.

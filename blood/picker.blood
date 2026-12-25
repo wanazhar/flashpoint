@@ -66,9 +66,12 @@ pub fn PickerState.is_checked(s: PickerState, id: u64) -> bool {
     false
 }
 
-priv fn PickerState.rerank(mut s: PickerState) {
+/// Apply a completed result only when its query is still current.
+pub fn PickerState.apply_rank(mut s: PickerState, query: str, move hits: Vec<fuzzy.Ranked>) {
+    if s.query != query { return }
     let previous = s.selected
-    s.hits = picker_rank(s.paths, s.query)
+    if hits.len() > PICKER_HIT_CAP { hits.truncate(PICKER_HIT_CAP) }
+    s.hits = hits
     s.selected = if s.hits.len() == 0 {
         0
     } else if previous >= s.hits.len() {
@@ -180,14 +183,12 @@ pub fn PickerState.handle_key(mut s: PickerState, key: tui.KeyEvent) -> tui.Acti
         if s.query.len() > 0 {
             let cut = std.text.char_start_before(s.query, s.query.len())
             s.query = s.query[0..cut].clone()
-            s.rerank()
         }
         return .Redraw
     }
     if picker_ctrl(key, 'u') {
         if s.query.len() > 0 {
             s.query.clear()
-            s.rerank()
         }
         return .Redraw
     }
@@ -210,7 +211,6 @@ pub fn PickerState.handle_key(mut s: PickerState, key: tui.KeyEvent) -> tui.Acti
     let extra_mods = terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER | 16u8 | 32u8
     if (key.mods & extra_mods) == 0 && picker_text_scalar(key.code) {
         std.text.push_scalar(mut s.query, key.code)
-        s.rerank()
         return .Redraw
     }
     .None
@@ -259,14 +259,14 @@ priv fn PickerState.render_preview<Msg>(s: PickerState, mut v: tui.View<Msg>) {
 }
 
 /// Declares one picker frame. The runtime or `TestApp.draw` finishes the build.
-pub fn PickerState.view<Msg>(s: PickerState, mut v: tui.View<Msg>) {
+priv fn PickerState.view<Msg>(s: PickerState, mut v: tui.View<Msg>) {
     let theme = v.theme()
     let capacity = picker_result_capacity(s, v.height().to_u64())
     let start = if s.selected() >= capacity { s.selected() + 1 - capacity } else { 0 }
     let end = if start + capacity < s.hits.len() { start + capacity } else { s.hits.len() }
 
     v.col_keyed("picker", width: .Fill, height: .Fill) { v =>
-        v.text_untrusted("Query: ${s.query()}", width: .Fill, height: .fixed(1), foreground: theme.accent.foreground)
+        v.text("Query: ${s.query()}", width: .Fill, height: .fixed(1), foreground: theme.accent.foreground)
         v.text("${s.hits().len}/${s.paths.len()} matches · ${s.checked().len} checked", width: .Fill, height: .fixed(1), foreground: theme.quiet.foreground)
         v.col_keyed("results", width: .Fill, height: .Fill, clip: true) { v =>
             if s.hits().len == 0 {

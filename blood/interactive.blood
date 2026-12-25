@@ -1,32 +1,127 @@
 /// Hosted terminal loop for the interactive path picker.
 namespace fpt
 
+priv const PICKER_POLL_NS: u64 = 16_000_000
+
+priv fn picker_flush(mut rt: tui.Runtime<RankMsg>, mut h: terminal.Host, mut s: PickerState) -> bool
+    needs { std.sys.Fs, terminal.HostSys, std.os.Libc, std.os.ExitCleanup }
+{
+    s.refresh_preview()
+    terminal.clear(mut rt.grid)
+    picker_paint_grid(mut rt.grid, s)
+    let _ = rt.commit()
+    let ok = rt.flush(mut h)
+    if ok {
+        rt.dirty = false
+        rt.layout_dirty = false
+    }
+    ok
+}
+
+priv fn picker_ctrl_c(ev: terminal.Event) -> bool {
+    if ev is terminal.Event.Key { code, mods, kind, .. } {
+        if kind == terminal.KEY_RELEASE { return false }
+        return code == 3 || ((mods & terminal.MOD_CTRL) != 0 && (code == 99 || code == 67))
+    }
+    false
+}
+
+priv fn picker_drain_results(mut rt: tui.Runtime<RankMsg>, ch: std.sync.Channel<RankMsg>, mut s: PickerState) {
+    let drained: u64 = 0
+    while drained < 256 {
+        match ch.try_recv() {
+            .Ok(RankMsg.Ranked { query, hits }) => {
+                s.apply_rank(query, move hits)
+                rt.mark_dirty()
+                drained += 1
+            },
+            .Err(_) => break,
+        }
+    }
+}
+
 /// Collect candidates once, run the picker, then print accepted raw paths after the
-/// terminal has closed. Empty accepted output means cancellation or no selection.
+/// terminal has closed. Ranking runs on a worker with newest-query coalescing.
 pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
     needs {
-        std.sys.Fs, std.sys.Env, std.os.Libc,
-        walk.DarwinBulkSys, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys,
+        std.sys.Fs, std.sys.Env, std.os.Libc, std.tasks.Tasks,
+        walk.DarwinBulkSys, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     }
 {
     let state = PickerState.collect(opts.root, opts.walk, false)
     state.show_preview = true
-    let config = tui.RunConfig { title: "fpt" }
-    let rt = tui.Runtime.new<u8>(100, 30, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+    let config = tui.RunConfig { title: "fpt", probes: false }
+    let rt = tui.Runtime.new<RankMsg>(100, 30, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
-    let inbox = std.sync.Channel.new<u8>(16)
-    defer std.sync.Channel.release(inbox)
-
-    let status = tui.run(
-        mut rt, mut state, config, wake, inbox,
-        { mut s, mut v =>
-            s.refresh_preview()
-            s.view(mut v)
-        },
-        { _, move _msg => .None },
-        { mut s, ev, _ => s.handle_event(ev) },
-    )
+    let waker = wake.waker()
+    let result_ch = std.sync.Channel.new<RankMsg>(2)
+    let command_ch = std.sync.Channel.new<str>(1)
+    let status = 0
+    let worker_paths = state.paths.clone()
+    scope {
+        let worker = fork {
+            rank_worker(worker_paths, command_ch, result_ch.sink(), waker)
+        }
+        let h = tui.open_host(config)
+        if !h.is_tty() {
+            status = terminal.Host.close(move h)
+        } else {
+            let ws = h.size()
+            if ws.ws_col > 0 && ws.ws_row > 0 { rt.resize(ws.ws_col, ws.ws_row) }
+            let scratch: [u8; 4096] = [0; 4096]
+            let events = Vec.with_capacity<terminal.Event>(64)
+            let quit = false
+            while !quit && h.is_tty() {
+                picker_drain_results(mut rt, result_ch, mut state)
+                if rt.is_dirty() && !picker_flush(mut rt, mut h, mut state) {
+                    status = 1
+                    break
+                }
+                let ready = rt.poll_host(mut h, wake, PICKER_POLL_NS, mut scratch)
+                if ready < 0 {
+                    status = 1
+                    break
+                }
+                if ready != 0 || rt.rx.len() > 0 {
+                    events.clear()
+                    rt.step_bytes(b"", h.now(), mut events)
+                    h.sync_input_deadline(rt.keys.deadline)
+                    for ev in events.view_of() {
+                        let routed = rt.route_event(ev)
+                        let action = if routed is .Some(ix) {
+                            match rt.msg_at(ix) {
+                                .Some(RankMsg.Ranked { query, hits }) => {
+                                    state.apply_rank(query, move hits)
+                                    tui.Action.Redraw
+                                },
+                                .None => tui.Action.None,
+                            }
+                        } else {
+                            let before = state.query()
+                            let action = state.handle_event(ev)
+                            let after = state.query()
+                            if before != after { rank_send_latest(command_ch, move after) }
+                            action
+                        }
+                        match action {
+                            .Quit => { quit = true; break },
+                            .Redraw => rt.mark_dirty(),
+                            .None => if picker_ctrl_c(ev) { quit = true; break },
+                        }
+                    }
+                    rt.compact_rx()
+                }
+            }
+            let close_status = terminal.Host.close(move h)
+            if status == 0 { status = close_status }
+        }
+        std.sync.Channel.close(command_ch)
+        std.sync.Channel.close(result_ch)
+        worker.cancel()
+    }
+    std.sync.Channel.release(command_ch)
+    std.sync.Channel.release(result_ch)
     if status != 0 { return 2 }
     if state.status() is PickerStatus.Cancelled { return 0 }
     for path in state.accepted() {

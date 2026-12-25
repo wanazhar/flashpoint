@@ -1,0 +1,39 @@
+/// Background query ranking with newest-query coalescing and wake-on-result.
+namespace fpt
+
+pub enum RankMsg {
+    Ranked { query: str, hits: Vec<fuzzy.Ranked> },
+}
+
+/// Keep at most one pending query. When a newer query arrives before the worker
+/// reaches the old one, replace it instead of building an unbounded backlog.
+pub fn rank_send_latest(ch: std.sync.Channel<str>, move query: str) {
+    match ch.try_send(move query) {
+        .Ok(()) => (),
+        .Err(.Full { item }) => {
+            let _ = ch.try_recv()
+            let _ = ch.try_send(move item)
+        },
+        .Err(.Closed { .. }) => (),
+    }
+}
+
+/// Score complete queries in the background and wake the UI for every result.
+pub fn rank_worker(paths: Paths, commands: std.sync.Channel<str>, move results: std.sync.Sink<RankMsg>, waker: terminal.Waker)
+    needs { terminal.TermWakeSys }
+{
+    loop {
+        let query: str = try { commands.recv()? } catch {
+            std.sync.ChannelClosed {} => break,
+        }
+        let hits = rank(paths, query)
+        match results.send(RankMsg.Ranked { query, hits }) {
+            .Ok(()) => {
+                let _ = waker.wake()
+                ()
+            },
+            .Err(_) => break,
+        }
+    }
+    std.sync.Sink.release(results)
+}
