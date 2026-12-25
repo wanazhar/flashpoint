@@ -1,0 +1,358 @@
+/// Literal fast paths for whole files, context and spans.
+namespace fpt
+
+priv fn emit_literal_whole(o: GrepOpts, re: Regex, path: [u8], data: [u8], mut out: std.bytes.Bytes) -> bool {
+    let lit: str = re.literals[0]
+    let show_path: bool = if o.no_filename { false } else if o.with_filename { true } else { o.paths.len() > 1 || !is_file_root(o, path) }
+    let show_line: bool = o.line_numbers
+    let from: u64 = 0
+    let matched_count: u64 = 0u64
+    let line_no: u64 = 1u64
+    let counted_to: u64 = 0u64
+    let last_line_start: u64 = u64.MAX
+    while from <= data.len {
+        let maybe = find_literal_from(data, lit, from, re.ignore_case)
+        if maybe is .None { break }
+        let .Some(pos) = maybe else { break }
+        let end: u64 = pos + lit.len
+        let accept: bool = if o.word {
+            let left_ok: bool = pos == 0 || !is_word(data[pos - 1])
+            let right_ok: bool = end >= data.len || !is_word(data[end])
+            left_ok && right_ok
+        } else { true }
+        if !accept { from = pos + 1; continue }
+        // Find the line containing this match.
+        let ls: u64 = pos
+        while ls > 0 && data[ls - 1] != '\n' { ls -= 1 }
+        let nl: u64 = std.bytes.find_byte(data, pos, data.len, '\n')
+        if ls != last_line_start {
+            last_line_start = ls
+            if show_line {
+                let scan: u64 = counted_to
+                while scan < ls {
+                    let n = std.bytes.find_byte(data, scan, ls, '\n')
+                    if n >= ls { break }
+                    line_no += 1
+                    scan = n + 1
+                }
+                counted_to = ls
+            }
+            matched_count += 1
+            if o.files_only {
+                out.push_bytes(path)
+                out.push_byte('\n')
+                return true
+            }
+            if !o.count {
+                let le: u64 = if nl > ls && data[nl - 1] == '\r' { nl - 1 } else { nl }
+                append_prefix(mut out, path, line_no, ':', show_path, show_line)
+                append_line_bytes(mut out, data[ls..le])
+            }
+            if o.max_count > 0 && matched_count >= o.max_count { break }
+        }
+        if nl >= data.len { break }
+        from = nl + 1
+    }
+    if matched_count == 0 { return false }
+    if o.count {
+        out.push_bytes(path)
+        out.push_byte(':')
+        push_num(mut out, matched_count)
+        out.push_byte('\n')
+    }
+    true
+}
+
+priv fn emit_literal_multi_whole(o: GrepOpts, re: Regex, path: [u8], data: [u8], mut out: std.bytes.Bytes) -> bool {
+    let show_path: bool = if o.no_filename { false } else if o.with_filename { true } else { o.paths.len() > 1 || !is_file_root(o, path) }
+    let show_line: bool = o.line_numbers
+    let matched_count: u64 = 0u64
+    let line_no: u64 = 1u64
+    let counted_to: u64 = 0u64
+    let last_line_start: u64 = u64.MAX
+    let from: u64 = 0u64
+    while from <= data.len {
+        let maybe = find_any_literal(data, re.literals.view_of(), from, re.ignore_case)
+        if maybe is .None { break }
+        let .Some((pos, which)) = maybe else { break }
+        let lit: str = re.literals[which]
+        let end: u64 = pos + lit.len
+        let accept: bool = if o.word {
+            let left_ok: bool = pos == 0 || !is_word(data[pos - 1])
+            let right_ok: bool = end >= data.len || !is_word(data[end])
+            left_ok && right_ok
+        } else { true }
+        if !accept { from = pos + 1u64; continue }
+        let ls: u64 = pos
+        while ls > 0 && data[ls - 1] != '\n' { ls -= 1 }
+        let nl: u64 = std.bytes.find_byte(data, pos, data.len, '\n')
+        if ls != last_line_start {
+            last_line_start = ls
+            if show_line {
+                let scan: u64 = counted_to
+                while scan < ls {
+                    let nn = std.bytes.find_byte(data, scan, ls, '\n')
+                    if nn >= ls { break }
+                    line_no += 1u64
+                    scan = nn + 1u64
+                }
+                counted_to = ls
+            }
+            matched_count += 1u64
+            if o.files_only {
+                out.push_bytes(path)
+                out.push_byte('\n')
+                return true
+            }
+            if !o.count {
+                let le: u64 = if nl > ls && data[nl - 1] == '\r' { nl - 1 } else { nl }
+                append_prefix(mut out, path, line_no, ':', show_path, show_line)
+                append_line_bytes(mut out, data[ls..le])
+            }
+            if o.max_count > 0 && matched_count >= o.max_count { break }
+        }
+        if nl >= data.len { break }
+        from = nl + 1u64
+    }
+    if matched_count == 0 { return false }
+    if o.count {
+        out.push_bytes(path)
+        out.push_byte(':')
+        push_num(mut out, matched_count)
+        out.push_byte('\n')
+    }
+    true
+}
+
+priv fn emit_literal_context_bytes(o: GrepOpts, re: Regex, path: [u8], data: [u8], mut out: std.bytes.Bytes) -> bool {
+    let lit: str = re.literals[0]
+    let starts: Vec<u64> = []
+    let ends: Vec<u64> = []
+    let matched_starts: Vec<u64> = []
+    let from: u64 = 0u64
+    while from < data.len {
+        let maybe = find_literal_from(data, lit, from, re.ignore_case)
+        if maybe is .None { break }
+        let .Some(pos) = maybe else { break }
+        let end: u64 = pos + lit.len
+        let accept: bool = if o.word {
+            let left_ok: bool = pos == 0 || !is_word(data[pos - 1])
+            let right_ok: bool = end >= data.len || !is_word(data[end])
+            left_ok && right_ok
+        } else { true }
+        if !accept { from = pos + 1u64; continue }
+        let ls: u64 = pos
+        while ls > 0 && data[ls - 1] != '\n' { ls -= 1 }
+        let nl: u64 = std.bytes.find_byte(data, pos, data.len, '\n')
+        let ge_line: u64 = if nl < data.len { nl + 1u64 } else { data.len }
+        let gs: u64 = ls
+        let mut_before: u64 = o.before
+        while mut_before > 0 && gs > 0 {
+            let prev_end: u64 = gs - 1u64
+            let prev_start: u64 = prev_end
+            while prev_start > 0 && data[prev_start - 1] != '\n' { prev_start -= 1 }
+            gs = prev_start
+            mut_before -= 1u64
+        }
+        let mut_ge: u64 = ge_line
+        let mut_after: u64 = o.after
+        while mut_after > 0 && mut_ge < data.len {
+            let nn: u64 = std.bytes.find_byte(data, mut_ge, data.len, '\n')
+            mut_ge = if nn < data.len { nn + 1u64 } else { data.len }
+            mut_after -= 1u64
+        }
+        matched_starts.push(ls)
+        if starts.len() > 0 && gs <= ends[ends.len() - 1] {
+            if mut_ge > ends[ends.len() - 1] { ends[ends.len() - 1] = mut_ge }
+        } else {
+            starts.push(gs)
+            ends.push(mut_ge)
+        }
+        if nl >= data.len { break }
+        from = nl + 1u64
+    }
+    if matched_starts.len() == 0 { return false }
+    let show_path: bool = if o.no_filename { false } else if o.with_filename { true } else { o.paths.len() > 1 || !is_file_root(o, path) }
+    let show_line: bool = o.line_numbers
+    let mut_idx: u64 = 0u64
+    for gi in 0..starts.len() {
+        if gi > 0 { out.push_str("--\n") }
+        let at: u64 = starts[gi]
+        let limit: u64 = ends[gi]
+        while at < limit {
+            let nl: u64 = std.bytes.find_byte(data, at, data.len, '\n')
+            let line_end: u64 = if nl > at && data[nl - 1] == '\r' { nl - 1 } else { nl }
+            while mut_idx < matched_starts.len() && matched_starts[mut_idx] < at { mut_idx += 1u64 }
+            let is_match: bool = mut_idx < matched_starts.len() && matched_starts[mut_idx] == at
+            let sep: u8 = if is_match { ':' } else { '-' }
+            append_prefix(mut out, path, 1u64, sep, show_path, show_line)
+            append_line_bytes(mut out, data[at..line_end])
+            if nl >= data.len || nl + 1u64 >= limit { break }
+            at = nl + 1u64
+        }
+    }
+    true
+}
+
+priv fn emit_literal_context(o: GrepOpts, re: Regex, path: [u8], data: [u8], mut out: std.bytes.Bytes) -> bool {
+    let lit: str = re.literals[0]
+    let matched_lines: Vec<u64> = []
+    let line_idx: u64 = 0u64
+    let scan_pos: u64 = 0u64
+    let search_from: u64 = 0u64
+    while search_from <= data.len {
+        let maybe = find_literal_from(data, lit, search_from, re.ignore_case)
+        if maybe is .None { break }
+        let .Some(pos) = maybe else { break }
+        let end: u64 = pos + lit.len
+        let accept: bool = if o.word {
+            let left_ok: bool = pos == 0 || !is_word(data[pos - 1])
+            let right_ok: bool = end >= data.len || !is_word(data[end])
+            left_ok && right_ok
+        } else { true }
+        if !accept { search_from = pos + 1; continue }
+        // Advance line/line-start state up to the match.
+        while true {
+            let nl_scan: u64 = std.bytes.find_byte(data, scan_pos, data.len, '\n')
+            if nl_scan >= pos { break }
+            line_idx += 1
+            scan_pos = nl_scan + 1
+        }
+        if matched_lines.len() == 0 || matched_lines[matched_lines.len() - 1] != line_idx {
+            matched_lines.push(line_idx)
+        }
+        let nl_line: u64 = std.bytes.find_byte(data, pos, data.len, '\n')
+        if nl_line >= data.len { break }
+        line_idx += 1
+        scan_pos = nl_line + 1
+        search_from = scan_pos
+    }
+    if matched_lines.len() == 0 { return false }
+    let ranges: Vec<(u64, u64)> = []
+    for ml in matched_lines {
+        let lo: u64 = if ml > o.before { ml - o.before } else { 0u64 }
+        let hi: u64 = ml + o.after
+        if ranges.len() > 0 && lo <= ranges[ranges.len() - 1].1 + 1u64 {
+            let last = ranges[ranges.len() - 1]
+            if hi > last.1 {
+                ranges[ranges.len() - 1] = (last.0, hi)
+            }
+        } else {
+            ranges.push((lo, hi))
+        }
+    }
+    let show_path: bool = if o.no_filename { false } else if o.with_filename { true } else { o.paths.len() > 1 || !is_file_root(o, path) }
+    let show_line: bool = o.line_numbers
+    let start: u64 = 0u64
+    let line_no: u64 = 0u64
+    let range_idx: u64 = 0u64
+    let match_idx: u64 = 0u64
+    let last_hi: u64 = ranges[ranges.len() - 1].1
+    while start < data.len && line_no <= last_hi {
+        let nl: u64 = std.bytes.find_byte(data, start, data.len, '\n')
+        let end: u64 = if nl > start && data[nl - 1] == '\r' { nl - 1 } else { nl }
+        if range_idx < ranges.len() && line_no > ranges[range_idx].1 {
+            range_idx += 1
+        }
+        if range_idx < ranges.len() && line_no >= ranges[range_idx].0 && line_no <= ranges[range_idx].1 {
+            if line_no == ranges[range_idx].0 && range_idx > 0 {
+                out.push_str("--\n")
+            }
+            while match_idx < matched_lines.len() && matched_lines[match_idx] < line_no { match_idx += 1 }
+            let is_match: bool = match_idx < matched_lines.len() && matched_lines[match_idx] == line_no
+            let sep: u8 = if is_match { ':' } else { '-' }
+            append_prefix(mut out, path, line_no + 1u64, sep, show_path, show_line)
+            append_line_bytes(mut out, data[start..end])
+        }
+        if nl >= data.len { break }
+        start = nl + 1
+        line_no += 1
+    }
+    true
+}
+
+priv fn emit_literal_spans(o: GrepOpts, re: Regex, path: [u8], data: [u8], spans: [(u64, u64)], mut out: std.bytes.Bytes) -> bool {
+    let show_path: bool = if o.no_filename { false } else if o.with_filename { true } else { o.paths.len() > 1 || !is_file_root(o, path) }
+    let show_line: bool = o.line_numbers
+    let matched_count: u64 = 0u64
+    let line_no: u64 = 1u64
+    let counted_to: u64 = 0u64
+    let last_line_start: u64 = u64.MAX
+    for (pos, end) in spans {
+        let _ = end
+        let ls: u64 = pos
+        while ls > 0 && data[ls - 1] != '\n' { ls -= 1 }
+        if ls == last_line_start { continue }
+        last_line_start = ls
+        let nl: u64 = std.bytes.find_byte(data, pos, data.len, '\n')
+        if show_line {
+            let scan: u64 = counted_to
+            while scan < ls {
+                let n = std.bytes.find_byte(data, scan, ls, '\n')
+                if n >= ls { break }
+                line_no += 1
+                scan = n + 1
+            }
+            counted_to = ls
+        }
+        matched_count += 1
+        if o.files_only {
+            out.push_bytes(path)
+            out.push_byte('\n')
+            return true
+        }
+        if !o.count {
+            let le: u64 = if nl > ls && data[nl - 1] == '\r' { nl - 1 } else { nl }
+            append_prefix(mut out, path, line_no, ':', show_path, show_line)
+            append_line_bytes(mut out, data[ls..le])
+        }
+        if o.max_count > 0 && matched_count >= o.max_count { break }
+    }
+    if matched_count == 0 { return false }
+    if o.count {
+        out.push_bytes(path)
+        out.push_byte(':')
+        push_num(mut out, matched_count)
+        out.push_byte('\n')
+    }
+    true
+}
+
+priv fn emit_literal_simple(o: GrepOpts, re: Regex, path: [u8], data: [u8], mut out: std.bytes.Bytes) -> bool {
+    let show_path: bool = if o.no_filename { false } else if o.with_filename { true } else { o.paths.len() > 1 || !is_file_root(o, path) }
+    let show_line: bool = o.line_numbers
+    let start: u64 = 0
+    let line_no: u64 = 1u64
+    let matched_count: u64 = 0u64
+    while start < data.len {
+        let nl: u64 = std.bytes.find_byte(data, start, data.len, '\n')
+        let end: u64 = if nl > start && data[nl - 1] == '\r' { nl - 1 } else { nl }
+        let line: [u8] = data[start..end]
+        let raw_hit: bool = literal_match_exists(re, line, o.word)
+        let hit: bool = if o.invert { !raw_hit } else { raw_hit }
+        if hit {
+            if o.files_only {
+                out.push_bytes(path)
+                out.push_byte('\n')
+                return true
+            }
+            matched_count += 1
+            if !o.count {
+                append_prefix(mut out, path, line_no, ':', show_path, show_line)
+                append_line_bytes(mut out, line)
+            }
+            if o.max_count > 0 && matched_count >= o.max_count { break }
+        }
+        if nl >= data.len { break }
+        start = nl + 1
+        line_no += 1
+    }
+    if matched_count == 0 { return false }
+    if o.count {
+        out.push_bytes(path)
+        out.push_byte(':')
+        push_num(mut out, matched_count)
+        out.push_byte('\n')
+    }
+    true
+}

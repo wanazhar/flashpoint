@@ -1,0 +1,229 @@
+/// Pattern parsing and compilation.
+namespace fpt
+
+@derive(Copy, std.Eq)
+priv enum TokKind {
+    Lit,
+    Any,
+    Class,
+    Start,
+    End,
+    Boundary,
+    Digit,
+    Word,
+    Space,
+    NonDigit,
+    NonWord,
+    NonSpace,
+    UnicodeLetter,
+    UnicodeDigit,
+}
+
+priv struct Tok {
+    kind: TokKind,
+    ch: u8,
+    ranges: Vec<(u8, u8)>,
+    negate: bool,
+    min: u64,
+    max: u64,
+}
+
+priv struct Regex {
+    alts: Vec<Vec<Tok>>,
+    ignore_case: bool,
+    literals: Vec<str>,
+    all_literal: bool,
+    first_lit: Option<u8>,
+}
+
+priv fn lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+priv fn is_word(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b >= 128u8
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn is_space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 11u8 || b == 12u8 }
+
+priv fn atom(kind: TokKind) -> Tok {
+    Tok { kind, ch: 0u8, ranges: [], negate: false, min: 1u64, max: 1u64 }
+}
+
+priv fn parse_class(pattern: str, start: u64) -> (Tok, u64) {
+    let tok = atom(.Class)
+    let i: u64 = start + 1
+    if i < pattern.len && (pattern.byte(i) == '!' || pattern.byte(i) == '^') {
+        tok.negate = true
+        i += 1
+    }
+    let first: bool = true
+    while i < pattern.len {
+        let b: u8 = pattern.byte(i)
+        if b == ']' && !first { i += 1; break }
+        let lo: u8 = b
+        if b == '\\' && i + 1 < pattern.len { i += 1; lo = pattern.byte(i) }
+        i += 1
+        if i + 1 < pattern.len && pattern.byte(i) == '-' && pattern.byte(i + 1) != ']' {
+            i += 1
+            let hi: u8 = pattern.byte(i)
+            if hi == '\\' && i + 1 < pattern.len { i += 1; hi = pattern.byte(i) }
+            i += 1
+            tok.ranges.push((lo, hi))
+        } else {
+            tok.ranges.push((lo, lo))
+        }
+        first = false
+    }
+    (tok, i)
+}
+
+priv fn parse_token(pattern: str, at: u64, literal: bool) -> (Tok, u64) {
+    let n: u64 = pattern.len
+    if literal {
+        let t = atom(.Lit)
+        t.ch = pattern.byte(at)
+        return (t, at + 1)
+    }
+    let b: u8 = pattern.byte(at)
+    let t = atom(.Lit)
+    let i: u64 = at + 1
+    if b == '\\' && i < n {
+        let e: u8 = pattern.byte(i)
+        i += 1
+        if e == 'p' && i < n && pattern.byte(i) == '{' {
+            let close: u64 = std.bytes.find_byte(std.bytes.of_str(pattern).view_of(), i + 1u64, n, '}')
+            let cls: u8 = if i + 1u64 < n { pattern.byte(i + 1u64) } else { 'L' }
+            i = if close < n { close + 1u64 } else { n }
+            if cls == 'N' || cls == 'd' { t.kind = .UnicodeDigit } else { t.kind = .UnicodeLetter }
+            return (t, i)
+        }
+        else if e == 'd' { t.kind = .Digit }
+        else if e == 'D' { t.kind = .NonDigit }
+        else if e == 'w' { t.kind = .Word }
+        else if e == 'W' { t.kind = .NonWord }
+        else if e == 's' { t.kind = .Space }
+        else if e == 'S' { t.kind = .NonSpace }
+        else if e == 'b' { t.kind = .Boundary }
+        else if e == 'n' { t.ch = '\n' }
+        else if e == 't' { t.ch = '\t' }
+        else if e == 'r' { t.ch = '\r' }
+        else { t.ch = e }
+        if t.kind != .Lit { return (t, i) }
+    } else if b == '.' {
+        t.kind = .Any
+    } else if b == '^' {
+        t.kind = .Start
+    } else if b == '$' {
+        t.kind = .End
+    } else if b == '[' {
+        let (t2, next) = parse_class(pattern, at)
+        t = t2
+        i = next
+    } else if b == '(' || b == ')' {
+        // Treat grouping delimiters as transparent for the common regex subset.
+        t.kind = .Start
+        t.ch = 255u8
+        return (t, i)
+    } else {
+        t.ch = b
+    }
+    // Quantifiers.
+    if i < n {
+        let q: u8 = pattern.byte(i)
+        if q == '*' { t.min = 0u64; t.max = u64.MAX; i += 1 }
+        else if q == '+' { t.min = 1u64; t.max = u64.MAX; i += 1 }
+        else if q == '?' { t.min = 0u64; t.max = 1u64; i += 1 }
+        else if q == '{' {
+            let j: u64 = i + 1
+            let lo: u64 = 0u64
+            let hi: u64 = u64.MAX
+            let has_lo: bool = false
+            while j < n && pattern.byte(j) >= '0' && pattern.byte(j) <= '9' {
+                lo = lo * 10u64 + (pattern.byte(j) - 48u8).to_u64()
+                has_lo = true
+                j += 1
+            }
+            if has_lo && j < n && pattern.byte(j) == '}' {
+                t.min = lo
+                t.max = lo
+                i = j + 1
+            }
+        }
+    }
+    (t, i)
+}
+
+priv fn parse_regex(pattern: str, literal: bool, ignore_case: bool) -> Regex {
+    let alts: Vec<Vec<Tok>> = []
+    let cur: Vec<Tok> = []
+    let i: u64 = 0
+    if literal {
+        while i < pattern.len {
+            let (t, next) = parse_token(pattern, i, true)
+            cur.push(t)
+            i = next
+        }
+        alts.push(cur.clone())
+        let lits: Vec<str> = []
+        let text: str = ""
+        for tok in cur.clone() { text.push_byte(tok.ch) }
+        lits.push(text)
+        return Regex { alts, ignore_case, literals: lits, all_literal: true, first_lit: if lits.len() > 0 && lits[0].len > 0 { Option.Some(lits[0].byte(0)) } else { Option.None {} } }
+    }
+    while i < pattern.len {
+        let b: u8 = pattern.byte(i)
+        if b == '\\' && i + 1 < pattern.len {
+            let (t, next) = parse_token(pattern, i, false)
+            if t.kind == .Start && t.ch == 255u8 { i = next; continue }
+            cur.push(t)
+            i = next
+            continue
+        }
+        if b == '|' {
+            alts.push(cur.clone())
+            cur.clear()
+            i += 1
+            continue
+        }
+        let (t, next) = parse_token(pattern, i, false)
+        if t.kind == .Start && t.ch == 255u8 { i = next; continue }
+        cur.push(t)
+        i = next
+    }
+    alts.push(cur)
+    let lits: Vec<str> = []
+    let all_lit: bool = true
+    for alt in alts {
+        if alt.len() == 0 { all_lit = false; break }
+        let text: str = ""
+        for tok in alt {
+            if !(tok.kind is TokKind.Lit) || tok.min != 1u64 || tok.max != 1u64 { all_lit = false; break }
+            text.push_byte(tok.ch)
+        }
+        if !all_lit { break }
+        lits.push(text)
+    }
+    let first_lit: Option<u8> = Option.None {}
+    if all_lit && lits.len() > 0 && lits[0].len > 0 {
+        let f: u8 = lits[0].byte(0)
+        let same: bool = true
+        for lit in lits { if lit.len == 0 || lit.byte(0) != f { same = false } }
+        if same { first_lit = Option.Some(f) }
+    } else if !all_lit && alts.len() == 1u64 && alts[0].len() > 0u64 {
+        let tok = alts[0][0]
+        if tok.kind is TokKind.Lit && tok.min >= 1u64 { first_lit = Option.Some(tok.ch) }
+    }
+    Regex { alts, ignore_case, literals: lits, all_literal: all_lit, first_lit }
+}
+
+priv fn compile_patterns(o: GrepOpts) -> Regex {
+    let combined: str = ""
+    for i in 0..o.patterns.len() {
+        if i > 0 { combined.push_byte('|') }
+        combined.push(o.patterns[i])
+    }
+    parse_regex(combined, o.literal, o.ignore_case)
+}
