@@ -67,6 +67,10 @@ fpt --completions SHELL    emit bash, zsh, fish, or PowerShell completions
     lazily on first use. Grep rebuilds missing or stale records while scanning
     and atomically publishes the updated snapshot. Older FPTCTX03 files are
     discarded on next use because FPTCTX04 also checks the inode.
+    For small edits, a checksummed `.delta` file holds up to 64 changed records
+    and at most one quarter of the base index by count. Larger batches and
+    membership changes rewrite the snapshot. Missing or invalid deltas fall
+    back to the base records and normal per-file validation.
   - Warm repeat searches use validated filter and grep result caches keyed by
     file identity and invocation. Grep also checks the complete ordered file
     list against the fresh path index after other searches rebuild it.
