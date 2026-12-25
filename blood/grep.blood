@@ -79,6 +79,9 @@ priv struct Tok {
 priv struct Regex {
     alts: Vec<Vec<Tok>>,
     ignore_case: bool,
+    literals: Vec<str>,
+    all_literal: bool,
+    first_lit: Option<u8>,
 }
 
 priv fn lower(b: u8) -> u8 {
@@ -204,8 +207,12 @@ priv fn parse_regex(pattern: str, literal: bool, ignore_case: bool) -> Regex {
             cur.push(t)
             i = next
         }
-        alts.push(cur)
-        return Regex { alts, ignore_case }
+        alts.push(cur.clone())
+        let lits: Vec<str> = []
+        let text: str = ""
+        for tok in cur.clone() { text.push_byte(tok.ch) }
+        lits.push(text)
+        return Regex { alts, ignore_case, literals: lits, all_literal: true, first_lit: if lits.len() > 0 && lits[0].len > 0 { Option.Some(lits[0].byte(0)) } else { Option.None {} } }
     }
     while i < pattern.len {
         let b: u8 = pattern.byte(i)
@@ -228,7 +235,29 @@ priv fn parse_regex(pattern: str, literal: bool, ignore_case: bool) -> Regex {
         i = next
     }
     alts.push(cur)
-    Regex { alts, ignore_case }
+    let lits: Vec<str> = []
+    let all_lit: bool = true
+    for alt in alts {
+        if alt.len() == 0 { all_lit = false; break }
+        let text: str = ""
+        for tok in alt {
+            if !(tok.kind is TokKind.Lit) || tok.min != 1u64 || tok.max != 1u64 { all_lit = false; break }
+            text.push_byte(tok.ch)
+        }
+        if !all_lit { break }
+        lits.push(text)
+    }
+    let first_lit: Option<u8> = Option.None {}
+    if all_lit && lits.len() > 0 && lits[0].len > 0 {
+        let f: u8 = lits[0].byte(0)
+        let same: bool = true
+        for lit in lits { if lit.len == 0 || lit.byte(0) != f { same = false } }
+        if same { first_lit = Option.Some(f) }
+    } else if !all_lit && alts.len() == 1u64 && alts[0].len() > 0u64 {
+        let tok = alts[0][0]
+        if tok.kind is TokKind.Lit && tok.min >= 1u64 { first_lit = Option.Some(tok.ch) }
+    }
+    Regex { alts, ignore_case, literals: lits, all_literal: all_lit, first_lit }
 }
 
 priv fn class_has(tok: Tok, c: u8, ignore_case: bool) -> bool {
@@ -290,23 +319,22 @@ priv fn match_tokens(toks: [Tok], ti: u64, text: [u8], pos: u64, ignore_case: bo
         return match_tokens(toks, ti + 1, text, next, ignore_case)
     }
     let max: u64 = if tok.max == u64.MAX { text.len - pos + 1 } else { tok.max }
-    let positions: Vec<u64> = [pos]
+    let count: u64 = 0u64
     let cur: u64 = pos
-    for _ in 0..max {
+    while count < max {
         let next_opt = match_one(tok, text, cur, ignore_case)
         if next_opt is .None { break }
         let .Some(next) = next_opt else { break }
         if next == cur { break }
-        positions.push(next)
+        count += 1
         cur = next
     }
-    let idx: u64 = positions.len()
-    while idx > tok.min {
-        idx -= 1
-        if match_tokens(toks, ti + 1, text, positions[idx], ignore_case) is .Some(end) { return .Some(end) }
-    }
-    if tok.min == 0u64 {
-        return match_tokens(toks, ti + 1, text, positions[0], ignore_case)
+    if count < tok.min { return .None }
+    let k: u64 = count
+    while k >= tok.min {
+        if match_tokens(toks, ti + 1, text, pos + k, ignore_case) is .Some(end) { return .Some(end) }
+        if k == 0u64 { break }
+        k -= 1
     }
     .None
 }
@@ -314,17 +342,98 @@ priv fn match_tokens(toks: [Tok], ti: u64, text: [u8], pos: u64, ignore_case: bo
 priv fn regex_find(re: Regex, text: [u8], from: u64) -> Option<(u64, u64)> {
     let start: u64 = from
     while start <= text.len {
+        let candidate: u64 = if re.first_lit is .Some(ch) {
+            let found: u64 = if re.ignore_case && ch >= 'A' && ch <= 'Z' {
+                std.bytes.find_byte2(text, start, text.len, ch, ch + 32u8)
+            } else if re.ignore_case && ch >= 'a' && ch <= 'z' {
+                std.bytes.find_byte2(text, start, text.len, ch, ch - 32u8)
+            } else {
+                std.bytes.find_byte(text, start, text.len, ch)
+            }
+            if found >= text.len { return .None }
+            found
+        } else { start }
+        if candidate < start { return .None }
         for alt in re.alts {
-            if match_tokens(alt.view_of(), 0u64, text, start, re.ignore_case) is .Some(end) {
-                return .Some((start, end))
+            if match_tokens(alt.view_of(), 0u64, text, candidate, re.ignore_case) is .Some(end) {
+                return .Some((candidate, end))
             }
         }
-        start += 1
+        if re.first_lit is .None { start += 1 } else { start = candidate + 1 }
     }
     .None
 }
 
+priv fn find_literal_from(text: [u8], lit: str, from: u64, ci: bool) -> Option<u64> {
+    if lit.len == 0 { return .Some(from) }
+    if lit.len > text.len { return .None }
+    let first: u8 = lit.byte(0)
+    let at: u64 = from
+    while at + lit.len <= text.len {
+        let pos: u64 = if ci && first >= 'A' && first <= 'Z' {
+            std.bytes.find_byte2(text, at, text.len, first, first + 32u8)
+        } else if ci && first >= 'a' && first <= 'z' {
+            std.bytes.find_byte2(text, at, text.len, first, first - 32u8)
+        } else {
+            std.bytes.find_byte(text, at, text.len, first)
+        }
+        if pos + lit.len > text.len { return .None }
+        let ok: bool = true
+        for j in 1..lit.len {
+            let a: u8 = text[pos + j]
+            let b: u8 = lit.byte(j)
+            if ci {
+                let la: u8 = if a >= 'A' && a <= 'Z' { a + 32u8 } else { a }
+                let lb: u8 = if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+                if la != lb { ok = false; break }
+            } else if a != b { ok = false; break }
+        }
+        if ok { return .Some(pos) }
+        at = pos + 1
+    }
+    .None
+}
+
+priv fn literal_matches(re: Regex, text: [u8], word: bool) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for lit in re.literals {
+        let from: u64 = 0
+        while from <= text.len {
+            let maybe = find_literal_from(text, lit, from, re.ignore_case)
+            if maybe is .None { break }
+            let .Some(s) = maybe else { break }
+            let e: u64 = s + lit.len
+            let accept: bool = if word {
+                let left_ok: bool = s == 0 || !is_word(text[s - 1])
+                let right_ok: bool = e >= text.len || !is_word(text[e])
+                left_ok && right_ok
+            } else { true }
+            if accept {
+                out.push((s, e))
+                from = if e > s { e } else { e + 1 }
+            } else {
+                from = s + 1
+            }
+        }
+    }
+    out.sort_unstable_by(|a: (u64, u64), b: (u64, u64)| -> Ordering {
+        if a.0 != b.0 { return a.0.cmp(b.0) }
+        a.1.cmp(b.1)
+    })
+    // Drop overlaps while preserving leftmost-first semantics.
+    let picked: Vec<(u64, u64)> = []
+    let last_end: u64 = 0
+    for m in out {
+        if picked.len() == 0 || m.0 >= last_end {
+            picked.push(m)
+            last_end = m.1
+        }
+    }
+    picked
+}
+
 priv fn find_matches(re: Regex, text: [u8], word: bool) -> Vec<(u64, u64)> {
+    if re.all_literal { return literal_matches(re, text, word) }
     let out: Vec<(u64, u64)> = []
     let from: u64 = 0
     while from <= text.len {
@@ -634,7 +743,186 @@ priv fn emit_line(mut out: std.bytes.Bytes, path: [u8], line_no: u64, line: [u8]
     }
 }
 
+priv fn literal_match_exists(re: Regex, text: [u8], word: bool) -> bool {
+    for lit in re.literals {
+        let from: u64 = 0
+        while from <= text.len {
+            let maybe = find_literal_from(text, lit, from, re.ignore_case)
+            if maybe is .None { break }
+            let .Some(pos) = maybe else { break }
+            let end: u64 = pos + lit.len
+            let accept: bool = if word {
+                let left_ok: bool = pos == 0 || !is_word(text[pos - 1])
+                let right_ok: bool = end >= text.len || !is_word(text[end])
+                left_ok && right_ok
+            } else { true }
+            if accept { return true }
+            from = pos + 1
+        }
+    }
+    false
+}
+
+priv fn emit_literal_whole(o: GrepOpts, re: Regex, path: [u8], data: [u8], mut out: std.bytes.Bytes) -> bool {
+    let lit: str = re.literals[0]
+    let show_path: bool = if o.no_filename { false } else if o.with_filename { true } else { o.paths.len() > 1 || !is_file_root(o, path) }
+    let show_line: bool = o.line_numbers
+    let from: u64 = 0
+    let matched_count: u64 = 0u64
+    let line_no: u64 = 1u64
+    let counted_to: u64 = 0u64
+    let last_line_start: u64 = u64.MAX
+    while from <= data.len {
+        let maybe = find_literal_from(data, lit, from, re.ignore_case)
+        if maybe is .None { break }
+        let .Some(pos) = maybe else { break }
+        let end: u64 = pos + lit.len
+        let accept: bool = if o.word {
+            let left_ok: bool = pos == 0 || !is_word(data[pos - 1])
+            let right_ok: bool = end >= data.len || !is_word(data[end])
+            left_ok && right_ok
+        } else { true }
+        if !accept { from = pos + 1; continue }
+        // Find the line containing this match.
+        let ls: u64 = pos
+        while ls > 0 && data[ls - 1] != '\n' { ls -= 1 }
+        let nl: u64 = std.bytes.find_byte(data, pos, data.len, '\n')
+        if ls != last_line_start {
+            last_line_start = ls
+            if show_line {
+                let scan: u64 = counted_to
+                while scan < ls {
+                    let n = std.bytes.find_byte(data, scan, ls, '\n')
+                    if n >= ls { break }
+                    line_no += 1
+                    scan = n + 1
+                }
+                counted_to = ls
+            }
+            matched_count += 1
+            if o.files_only {
+                out.push_bytes(path)
+                out.push_byte('\n')
+                return true
+            }
+            if !o.count {
+                let le: u64 = if nl > ls && data[nl - 1] == '\r' { nl - 1 } else { nl }
+                append_prefix(mut out, path, line_no, ':', show_path, show_line)
+                append_line_bytes(mut out, data[ls..le])
+            }
+            if o.max_count > 0 && matched_count >= o.max_count { break }
+        }
+        if nl >= data.len { break }
+        from = nl + 1
+    }
+    if matched_count == 0 { return false }
+    if o.count {
+        out.push_bytes(path)
+        out.push_byte(':')
+        push_num(mut out, matched_count)
+        out.push_byte('\n')
+    }
+    true
+}
+
+priv fn emit_literal_spans(o: GrepOpts, re: Regex, path: [u8], data: [u8], spans: [(u64, u64)], mut out: std.bytes.Bytes) -> bool {
+    let show_path: bool = if o.no_filename { false } else if o.with_filename { true } else { o.paths.len() > 1 || !is_file_root(o, path) }
+    let show_line: bool = o.line_numbers
+    let matched_count: u64 = 0u64
+    let line_no: u64 = 1u64
+    let counted_to: u64 = 0u64
+    let last_line_start: u64 = u64.MAX
+    for (pos, end) in spans {
+        let _ = end
+        let ls: u64 = pos
+        while ls > 0 && data[ls - 1] != '\n' { ls -= 1 }
+        if ls == last_line_start { continue }
+        last_line_start = ls
+        let nl: u64 = std.bytes.find_byte(data, pos, data.len, '\n')
+        if show_line {
+            let scan: u64 = counted_to
+            while scan < ls {
+                let n = std.bytes.find_byte(data, scan, ls, '\n')
+                if n >= ls { break }
+                line_no += 1
+                scan = n + 1
+            }
+            counted_to = ls
+        }
+        matched_count += 1
+        if o.files_only {
+            out.push_bytes(path)
+            out.push_byte('\n')
+            return true
+        }
+        if !o.count {
+            let le: u64 = if nl > ls && data[nl - 1] == '\r' { nl - 1 } else { nl }
+            append_prefix(mut out, path, line_no, ':', show_path, show_line)
+            append_line_bytes(mut out, data[ls..le])
+        }
+        if o.max_count > 0 && matched_count >= o.max_count { break }
+    }
+    if matched_count == 0 { return false }
+    if o.count {
+        out.push_bytes(path)
+        out.push_byte(':')
+        push_num(mut out, matched_count)
+        out.push_byte('\n')
+    }
+    true
+}
+
+priv fn emit_literal_simple(o: GrepOpts, re: Regex, path: [u8], data: [u8], mut out: std.bytes.Bytes) -> bool {
+    let show_path: bool = if o.no_filename { false } else if o.with_filename { true } else { o.paths.len() > 1 || !is_file_root(o, path) }
+    let show_line: bool = o.line_numbers
+    let start: u64 = 0
+    let line_no: u64 = 1u64
+    let matched_count: u64 = 0u64
+    while start < data.len {
+        let nl: u64 = std.bytes.find_byte(data, start, data.len, '\n')
+        let end: u64 = if nl > start && data[nl - 1] == '\r' { nl - 1 } else { nl }
+        let line: [u8] = data[start..end]
+        let raw_hit: bool = literal_match_exists(re, line, o.word)
+        let hit: bool = if o.invert { !raw_hit } else { raw_hit }
+        if hit {
+            if o.files_only {
+                out.push_bytes(path)
+                out.push_byte('\n')
+                return true
+            }
+            matched_count += 1
+            if !o.count {
+                append_prefix(mut out, path, line_no, ':', show_path, show_line)
+                append_line_bytes(mut out, line)
+            }
+            if o.max_count > 0 && matched_count >= o.max_count { break }
+        }
+        if nl >= data.len { break }
+        start = nl + 1
+        line_no += 1
+    }
+    if matched_count == 0 { return false }
+    if o.count {
+        out.push_bytes(path)
+        out.push_byte(':')
+        push_num(mut out, matched_count)
+        out.push_byte('\n')
+    }
+    true
+}
+
 priv fn emit_file(o: GrepOpts, re: Regex, path: [u8], data: [u8], leading_sep: bool, mut out: std.bytes.Bytes) -> bool {
+    if re.all_literal && !o.json && !o.only_matching && o.replace is .None && !o.vimgrep && o.before == 0 && o.after == 0 {
+        let _ = leading_sep
+        if !o.invert {
+            if re.literals.len() == 1 {
+                return emit_literal_whole(o, re, path, data, mut out)
+            }
+            let spans = literal_matches(re, data, o.word)
+            return emit_literal_spans(o, re, path, data, spans, mut out)
+        }
+        return emit_literal_simple(o, re, path, data, mut out)
+    }
     let show_path: bool = if o.no_filename { false } else if o.with_filename { true } else { o.paths.len() > 1 || !is_file_root(o, path) }
     let show_line: bool = o.line_numbers || o.vimgrep || o.json
     let lines: Vec<(u64, u64)> = []
@@ -650,16 +938,41 @@ priv fn emit_file(o: GrepOpts, re: Regex, path: [u8], data: [u8], leading_sep: b
     let matched: Vec<bool> = Vec.with_capacity(lines.len())
     let spans: Vec<Vec<(u64, u64)>> = Vec.with_capacity(lines.len())
     let matched_count: u64 = 0
-    for li in 0..lines.len() {
-        let (s, e) = lines[li]
-        let line: [u8] = data[s..e]
-        let ms = find_matches(re, line, o.word)
-        let hit: bool = if o.invert { ms.len() == 0 } else { ms.len() > 0 }
-        matched.push(hit)
-        spans.push(ms)
-        if hit {
-            matched_count += 1
-            if o.max_count > 0 && matched_count >= o.max_count { break }
+    if re.all_literal {
+        for _ in 0..lines.len() {
+            matched.push(false)
+            spans.push(Vec.with_capacity(0u64))
+        }
+        let global = literal_matches(re, data, o.word)
+        let li: u64 = 0
+        for (gs, ge) in global {
+            while li + 1 < lines.len() && gs > lines[li].1 { li += 1 }
+            if li < lines.len() && gs >= lines[li].0 && gs <= lines[li].1 {
+                let rel_s: u64 = gs - lines[li].0
+                let rel_e: u64 = ge - lines[li].0
+                spans[li].push((rel_s, rel_e))
+            }
+        }
+        for li in 0..lines.len() {
+            let hit: bool = if o.invert { spans[li].len() == 0 } else { spans[li].len() > 0 }
+            matched[li] = hit
+            if hit {
+                matched_count += 1
+                if o.max_count > 0 && matched_count >= o.max_count { break }
+            }
+        }
+    } else {
+        for li in 0..lines.len() {
+            let (s, e) = lines[li]
+            let line: [u8] = data[s..e]
+            let ms = find_matches(re, line, o.word)
+            let hit: bool = if o.invert { ms.len() == 0 } else { ms.len() > 0 }
+            matched.push(hit)
+            spans.push(ms)
+            if hit {
+                matched_count += 1
+                if o.max_count > 0 && matched_count >= o.max_count { break }
+            }
         }
     }
     if matched_count == 0 { return false }
@@ -871,8 +1184,58 @@ priv fn emit_summary(mut out: std.bytes.Bytes, bytes_searched: u64, bytes_printe
     out.push_str("}},\"type\":\"summary\"}\n")
 }
 
+struct GrepFileResult {
+    hit: bool,
+    searched: bool,
+    searched_bytes: u64,
+    out: std.bytes.Bytes,
+    matched_lines: u64,
+    matches: u64,
+    bytes_printed: u64,
+}
+
+priv fn grep_process_file(o: GrepOpts, re: Regex, path: std.bytes.Bytes) -> GrepFileResult needs { std.sys.Fs } {
+    let empty = GrepFileResult {
+        hit: false, searched: false, searched_bytes: 0u64,
+        out: std.bytes.Bytes.new(), matched_lines: 0u64, matches: 0u64, bytes_printed: 0u64,
+    }
+    let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(path.view_of())) catch { std.sys.IoError { .. } => return empty }
+    if !(st.kind is std.sys.FileKind.File) { return empty }
+    let data = std.sys.Fs.read_os(std.path.OsPath.from_bytes(path.view_of())) catch { std.sys.IoError { .. } => return empty }
+    let raw_data: [u8] = data.view_of()
+    let out = std.bytes.Bytes.new()
+    if file_has_nul(raw_data) {
+        if o.paths.len() == 1 && is_file_root(o, path.view_of()) {
+            let matched_any: bool = find_matches(re, raw_data, o.word).len() > 0
+            if matched_any {
+                out.push_str("binary file matches (found \"\\0\" byte around offset 4)\n")
+                return GrepFileResult {
+                    hit: true, searched: true, searched_bytes: raw_data.len, out,
+                    matched_lines: 0u64, matches: 0u64, bytes_printed: out.len(),
+                }
+            }
+        }
+        return GrepFileResult {
+            hit: false, searched: true, searched_bytes: raw_data.len, out,
+            matched_lines: 0u64, matches: 0u64, bytes_printed: 0u64,
+        }
+    }
+    if o.json {
+        let jr = emit_json_file(o, re, path.view_of(), raw_data, mut out)
+        return GrepFileResult {
+            hit: jr.hit, searched: true, searched_bytes: raw_data.len, out,
+            matched_lines: jr.matched_lines, matches: jr.matches, bytes_printed: jr.bytes_printed,
+        }
+    }
+    let hit = emit_file(o, re, path.view_of(), raw_data, false, mut out)
+    GrepFileResult {
+        hit, searched: true, searched_bytes: raw_data.len, out,
+        matched_lines: 0u64, matches: 0u64, bytes_printed: if hit { out.len() } else { 0u64 },
+    }
+}
+
 pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc, std.tasks.Tasks }
 {
     let .Some(args) = grep_args(raw) else { return .None }
     if std.sys.Env.var("FPT_NO_CACHE").is_some() { args.push(std.bytes.Bytes.from_vec(std.bytes.of_str("--no-cache"))) }
@@ -894,6 +1257,25 @@ pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
         Option.None {}
     }
     let want_bloom: [u64; 4] = if o.patterns.len() == 1 { content_pattern_bloom(o.patterns[0]) } else { [0u64; 4] }
+    let kept: Vec<std.bytes.Bytes> = []
+    for path in files {
+        let keep: bool = true
+        if pruned is .Some(index) {
+            if index.find(path.view_of()) is .Some(entry) {
+                if !content_bloom_may_contain(entry.bloom, want_bloom) { keep = false }
+            }
+        }
+        if keep { kept.push(path.clone()) }
+    }
+    let results: Vec<GrepFileResult> = if kept.len() > 1 && std.tasks.Tasks.width() > 1 {
+        std.tasks.par_map(kept.view_of(), |path: std.bytes.Bytes| -> GrepFileResult {
+            grep_process_file(o, re, path)
+        })
+    } else {
+        let seq: Vec<GrepFileResult> = Vec.with_capacity(kept.len())
+        for path in kept { seq.push(grep_process_file(o, re, path)) }
+        seq
+    }
     let out = std.bytes.Bytes.with_capacity(4096u64)
     let any: bool = false
     let searches: u64 = 0
@@ -903,49 +1285,19 @@ pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
     let matches_total: u64 = 0
     let bytes_printed: u64 = 0
     let context_printed: bool = false
-    for path in files {
-        if pruned is .Some(index) {
-            let maybe_entry = index.find(path.view_of())
-            if maybe_entry is .Some(entry) {
-                if !content_bloom_may_contain(entry.bloom, want_bloom) { continue }
-            }
+    for result in results {
+        if result.searched {
+            searches += 1
+            bytes_searched += result.searched_bytes
         }
-        let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(path.view_of())) catch { std.sys.IoError { .. } => continue }
-        if !(st.kind is std.sys.FileKind.File) { continue }
-        let data = std.sys.Fs.read_os(std.path.OsPath.from_bytes(path.view_of())) catch { std.sys.IoError { .. } => continue }
-        let raw_data: [u8] = data.view_of()
-        searches += 1
-        bytes_searched += raw_data.len
-        if file_has_nul(raw_data) {
-            if o.paths.len() == 1 && is_file_root(o, path.view_of()) {
-                let before = out.len()
-                let matched_any: bool = find_matches(re, raw_data, o.word).len() > 0
-                if matched_any {
-                    out.push_str("binary file matches (found \"\\0\" byte around offset 4)\n")
-                    any = true
-                    with_match += 1
-                    bytes_printed += out.len() - before
-                }
-            }
-            continue
-        }
-        if o.json {
-            let jr = emit_json_file(o, re, path.view_of(), raw_data, mut out)
-            if jr.hit {
-                any = true
-                with_match += 1
-                matched_lines_total += jr.matched_lines
-                matches_total += jr.matches
-                bytes_printed += jr.bytes_printed
-            }
-            continue
-        }
-        let before = out.len()
-        let hit = emit_file(o, re, path.view_of(), raw_data, context_printed, mut out)
-        if hit {
+        if result.hit {
+            if context_printed && (o.before > 0 || o.after > 0) { out.push_str("--\n") }
+            out.push_bytes(result.out.view_of())
             any = true
             with_match += 1
-            bytes_printed += out.len() - before
+            matched_lines_total += result.matched_lines
+            matches_total += result.matches
+            bytes_printed += result.bytes_printed
             if o.before > 0 || o.after > 0 { context_printed = true }
         }
     }
