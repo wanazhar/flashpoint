@@ -196,7 +196,7 @@ priv fn walk_into(root: std.bytes.Bytes, prefix_rel: std.bytes.Bytes, depth_base
                         visited.insert(key, true)
                         if wants_entry(entry, actual, config.file_type) { let _ = paths.push(candidate.view_of()) }
                         if config.max_depth is .None || depth < (config.max_depth ?? 0u64) {
-                            walk_into(entry.path.clone(), candidate, depth, config, prefixed, mut visited, mut paths)
+                            walk_into(entry.path, candidate, depth, config, prefixed, mut visited, mut paths)
                         }
                     }
                 }
