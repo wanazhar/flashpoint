@@ -88,6 +88,17 @@ test "greedy repeats choose the first successful alternative without recursion" 
     assert find_matches(huge, b"aaa", false).len() == 0
 }
 
+test "multiple regexp patterns parse independently" {
+    let grouped = GrepOpts {}
+    grouped.patterns.push("a)")
+    grouped.patterns.push("b")
+    assert find_matches(compile_patterns(grouped), b"b", false).len() == 1
+    let classes = GrepOpts {}
+    classes.patterns.push("[a")
+    classes.patterns.push("b]")
+    assert find_matches(compile_patterns(classes), b"|", false).len() == 0
+}
+
 test "ambiguous repetitions fail in bounded work" {
     let pattern: str = ""
     for _ in 0..64u64 { pattern.push("a*") }

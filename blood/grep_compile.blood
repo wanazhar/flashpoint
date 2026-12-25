@@ -687,8 +687,17 @@ priv fn expanded_nodes(node: Node) -> u64 {
     count
 }
 
-priv fn compile_nfa(pattern: str, ignore_case: bool) -> Regex {
-    let (parsed_root, _) = parse_alt(pattern, 0u64, 0u64)
+priv fn parse_pattern_root(pattern: str) -> Node {
+    let (root, _) = parse_alt(pattern, 0u64, 0u64)
+    root
+}
+
+priv fn compile_nfa_roots(move roots: Vec<Node>, ignore_case: bool) -> Regex {
+    let parsed_root: Node = if roots.len() == 1u64 {
+        roots[0].clone()
+    } else {
+        Node { kind: .Alt, tok: atom(.Lit), kids: roots, min: 1u64, max: 1u64, name: "" }
+    }
     if expanded_nodes(parsed_root) > MAX_EXPANDED_NODES {
         // Same non-matching behavior as unsupported counted repetitions.
         let fail_prog: Vec<Inst> = [Inst { kind: .Fail, tok: 0, x: 0, y: 0 }]
@@ -712,7 +721,7 @@ priv fn compile_nfa(pattern: str, ignore_case: bool) -> Regex {
     Regex { alts: [], ignore_case, literals: lits, all_literal: false, first_lit: Option.None {}, prog, tokens: toks, nfa: true, start: frag.start, groups: group_count[0], subs, names, has_backref: has_br, fixed_len: fixed }
 }
 
-priv fn parse_regex(pattern: str, ignore_case: bool) -> Regex {
+priv fn parse_regex_alts(pattern: str) -> Vec<Vec<Tok>> {
     let alts: Vec<Vec<Tok>> = []
     let cur: Vec<Tok> = []
     let i: u64 = 0
@@ -737,7 +746,11 @@ priv fn parse_regex(pattern: str, ignore_case: bool) -> Regex {
         i = next
     }
     alts.push(cur)
-    finish_regex(move alts, ignore_case)
+    alts
+}
+
+priv fn parse_regex(pattern: str, ignore_case: bool) -> Regex {
+    finish_regex(parse_regex_alts(pattern), ignore_case)
 }
 
 priv fn finish_regex(move alts: Vec<Vec<Tok>>, ignore_case: bool) -> Regex {
@@ -779,11 +792,22 @@ priv fn compile_patterns(o: GrepOpts) -> Regex {
         }
         return finish_regex(move alts, o.ignore_case)
     }
-    let combined: str = ""
-    for i in 0..o.patterns.len() {
-        if i > 0 { combined.push_byte('|') }
-        combined.push(o.patterns[i])
+    let any_nfa: bool = false
+    for pattern in o.patterns {
+        if needs_nfa(pattern) { any_nfa = true; break }
     }
-    if needs_nfa(combined) { return compile_nfa(combined, o.ignore_case) }
-    parse_regex(combined, o.ignore_case)
+    if any_nfa {
+        let roots: Vec<Node> = Vec.with_capacity(o.patterns.len())
+        for pattern in o.patterns {
+            roots.push(parse_pattern_root(pattern))
+        }
+        return compile_nfa_roots(move roots, o.ignore_case)
+    }
+    let alts: Vec<Vec<Tok>> = []
+    for pattern in o.patterns {
+        for alt in parse_regex_alts(pattern) {
+            alts.push(alt.clone())
+        }
+    }
+    finish_regex(move alts, o.ignore_case)
 }
