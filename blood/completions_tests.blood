@@ -1,7 +1,7 @@
 namespace fpt
 
 test "completion scripts cover implemented modes only" {
-    for shell in ["bash", "zsh", "fish"] {
+    for shell in ["bash", "zsh", "fish", "powershell"] {
         let .Some(script) = completion_script(shell) else {
             assert false
             return
@@ -20,5 +20,5 @@ test "completion scripts cover implemented modes only" {
             assert script.contains("--serve")
         }
     }
-    assert completion_script("powershell") is .None
+    assert completion_script("nu") is .None
 }

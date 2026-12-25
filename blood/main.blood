@@ -45,7 +45,7 @@ priv struct Cli {
     @cli.Command(value_name: "PATTERN", help: "filter candidates from stdin, or search the cwd on a TTY") filter: Option<str>,
     @cli.Command(value_name: "PATTERN", help: "search file contents with ripgrep-compatible options") grep: Option<str>,
     @cli.Command(value_name: "PATTERN", help: "time-budgeted fuzzy content search") fuzzy_grep: Option<str>,
-    @cli.Command(value_name: "SHELL", help: "print shell completions (bash, zsh, or fish)") completions: Option<str>,
+    @cli.Command(value_name: "SHELL", help: "print shell completions (bash, zsh, fish, or powershell)") completions: Option<str>,
     @cli.Command(help: "force filter mode to read candidates from stdin") stdin: bool,
     @cli.Command(help: "always walk instead of using the path index or daemon") no_index: bool,
     @cli.Command(short: "H", help: "include hidden files and directories") hidden: bool,
@@ -300,7 +300,7 @@ priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
     match opts.mode {
         RunMode.Completions { shell } => {
             let .Some(script) = completion_script(shell) else {
-                fail Fault.Usage { message: "fpt: unsupported shell '$shell'; expected bash, zsh, or fish" }
+                fail Fault.Usage { message: "fpt: unsupported shell '$shell'; expected bash, zsh, fish, or powershell" }
             }
             out.push_str(script)
             0

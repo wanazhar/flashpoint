@@ -56,11 +56,14 @@ complete -c fpt -l completions -d 'print shell completions' -xa 'bash zsh fish'
 complete -c fpt -f
 "
 
+priv const POWERSHELL_COMPLETION: str = "# fpt PowerShell completion\nRegister-ArgumentCompleter -Native -CommandName fpt -ScriptBlock {\n    param($$wordToComplete, $$commandAst, $$cursorPosition)\n    $$flags = @('--help', '--version', '--list', '--files', '--filter', '--grep', '--fuzzy-grep', '--stdin', '--no-index', '--no-cache', '--index', '--refresh', '--forget', '--info', '--serve', '--git-status', '--hidden', '--no-ignore', '--max-depth', '--type', '--extension', '--exclude', '--glob', '--and-glob', '--no-glob', '--follow', '--null', '--null-data', '--json-lines', '--completions', '-H', '-I', '-d', '-t', '-e', '-E', '-L', '-g', '-0')\n    $$flags | Where-Object { $$_ -like \"$$wordToComplete*\" } | ForEach-Object {\n        [System.Management.Automation.CompletionResult]::new($$_, $$_, 'ParameterName', $$_)\n    }\n}\n"
+
 pub fn completion_script(shell: str) -> Option<str> {
     match shell {
         "bash" => .Some(BASH_COMPLETION.clone()),
         "zsh" => .Some(ZSH_COMPLETION.clone()),
         "fish" => .Some(FISH_COMPLETION.clone()),
+        "powershell" => .Some(POWERSHELL_COMPLETION.clone()),
         _ => .None,
     }
 }
