@@ -2,6 +2,7 @@
 namespace fpt
 
 priv const DAEMON_MAX_FRAME: u64 = 134_217_728u64
+priv const DAEMON_CLIENT_TIMEOUT_MS: i32 = 1000i32
 
 pub fn daemon_cache_base() -> str needs { std.sys.Env } {
     let base: str = match std.sys.Env.var("XDG_CACHE_HOME") {
@@ -29,9 +30,22 @@ pub fn daemon_socket_path(root: std.bytes.Bytes, cache_base: str) -> str needs {
     std.path.join(cache_base, "${full[0..32]}.sock")
 }
 
-priv fn recv_exact(fd: std.os.Fd, mut out: [u8]) -> bool needs { std.os.Libc } {
+priv fn wait_readable(fd: std.os.Fd, timeout_ms: i32) -> bool needs { std.os.Libc } {
+    let raw: i32 = fd.borrow().raw_fd()
+    let fds: std.os.PollBatch = std.os.poll_batch(raw, std.os.POLLIN)
+    let ready: i32 = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1u64), timeout_ms) catch {
+        std.os.Errno { code } => {
+            if code == std.os.EINTR { return wait_readable(fd, timeout_ms) }
+            return false
+        },
+    }
+    ready > 0
+}
+
+priv fn recv_exact(fd: std.os.Fd, mut out: [u8], timeout_ms: i32) -> bool needs { std.os.Libc } {
     let at: u64 = 0
     while at < out.len {
+        if timeout_ms > 0 && !wait_readable(fd, timeout_ms) { return false }
         let tmp: [u8; 8192] = [0; 8192]
         let want: u64 = std.num.min(8192u64, out.len - at)
         let n = std.os.recv(fd, mut tmp[0..want]) catch { std.os.Errno { .. } => return false }
@@ -42,14 +56,15 @@ priv fn recv_exact(fd: std.os.Fd, mut out: [u8]) -> bool needs { std.os.Libc } {
     true
 }
 
-priv fn recv_frame(fd: std.os.Fd) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
+priv fn recv_frame(fd: std.os.Fd, timeout_ms: i32) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
     let hdr: [u8; 8] = [0; 8]
-    if !recv_exact(fd, mut hdr) { return .None }
+    if !recv_exact(fd, mut hdr, timeout_ms) { return .None }
     let total: u64 = std.bytes.load_u64_le(hdr, 0)
     if total > DAEMON_MAX_FRAME { return .None }
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
     let tmp: [u8; 8192] = [0; 8192]
     while out.len() < total {
+        if timeout_ms > 0 && !wait_readable(fd, timeout_ms) { return .None }
         let want: u64 = std.num.min(8192u64, total - out.len())
         let n = std.os.recv(fd, mut tmp[0..want]) catch { std.os.Errno { .. } => return .None }
         if n == 0 { return .None }
@@ -109,7 +124,7 @@ pub fn daemon_query(root: std.bytes.Bytes, query: str, cache_base: str) -> Optio
             return .None
         },
     }
-    let payload = recv_frame(fd)
+    let payload = recv_frame(fd, 0i32)
     std.os.close_quiet(move fd)
     let .Some(data) = payload else { return .None }
     .Some(daemon_decode_paths(data.view_of()))
@@ -191,7 +206,7 @@ priv fn serve_connection(conn: std.os.Fd, root: std.bytes.Bytes, index_base: str
     if std.os.macos() {
         std.os.fcntl_nonblocking(conn.borrow().raw_fd(), false) catch { std.os.Errno { .. } => return }
     }
-    let .Some(frame) = recv_frame(conn) else { return }
+    let .Some(frame) = recv_frame(conn, DAEMON_CLIENT_TIMEOUT_MS) else { return }
     let query: str = try {
         std.bytes.to_str(frame.view_of())?
     } catch {

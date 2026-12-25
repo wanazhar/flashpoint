@@ -70,6 +70,15 @@ def run(binary, base, rounds):
             # Ensure the server waits for a partial header even when no more
             # bytes are immediately readable after accept.
             assert query(sock, b"item", delay=0.1) == sorted(names)
+            # A client that never completes its header must not stall others.
+            with socket.socket(socket.AF_UNIX) as stalled:
+                stalled.settimeout(5)
+                stalled.connect(str(sock))
+                stalled.sendall(b"\x04\x00")
+                started = time.monotonic()
+                assert query(sock, b"item") == sorted(names)
+                if time.monotonic() - started > 5:
+                    raise AssertionError("stalled client blocked the accept loop")
             with concurrent.futures.ThreadPoolExecutor(8) as pool:
                 for i in range(rounds):
                     added = root / "item-extra.rs"
