@@ -61,7 +61,8 @@ fpt --completions SHELL    emit bash, zsh, fish, or PowerShell completions
   - Literal `--grep` uses a trigram Bloom content index, built by `--index` or
     lazily on first use.
   - Warm repeat searches use validated filter and grep result caches keyed by
-    file identity and invocation.
+    file identity and invocation. Grep also checks the complete ordered file
+    list against the fresh path index after other searches rebuild it.
 - `--no-cache` and `FPT_NO_CACHE=1` bypass result caches. `--no-index` bypasses
   the path index and daemon for path search; `--hidden`, filters, and other
   non-default walk settings also bypass them.
