@@ -410,6 +410,7 @@ priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
                         let hits = rank(paths, query)
                         let found: bool = hits.len() > 0
                         out.push_bytes(render_ranked(paths, hits.view_of(), [], false, opts.null).view_of())
+                        cache_prune_env(cache_dir)
                         if found { 0 } else { 1 }
                     }
                 }

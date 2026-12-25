@@ -160,3 +160,15 @@ test "cache directory stats and clear report entries" {
         assert !(std.sys.Fs.exists("/cache") ?? false)
     }
 }
+
+test "cache directory prune removes entries under a byte cap" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cache")?
+        std.sys.Fs.write("/cache/a", b"123456")?
+        std.sys.Fs.write("/cache/b", b"123456")?
+        let removed = cache_dir_prune("/cache", 6u64)
+        assert removed == 1u64
+        let stats = cache_dir_stats("/cache")
+        assert stats.0 == 1u64 && stats.1 == 6u64
+    }
+}

@@ -135,3 +135,49 @@ pub fn cache_dir_clear(dir: str) -> bool needs { std.sys.Fs } {
         std.sys.IoError { .. } => false,
     }
 }
+
+/// Remove cache entries in `dir` until total bytes are at or below `max_bytes`.
+/// Older entries are evicted first (mtime, then name for deterministic ties).
+pub fn cache_dir_prune(dir: str, max_bytes: u64) -> u64 needs { std.sys.Fs } {
+    if dir.len == 0 || max_bytes == 0u64 { return 0u64 }
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return 0u64 }
+    let files: Vec<(i64, str, u64)> = []
+    let total: u64 = 0u64
+    for entry in entries {
+        let full = std.path.join(dir, entry.name)
+        let st = std.sys.Fs.stat_os(std.path.OsPath.from_str(full)) catch { std.sys.IoError { .. } => continue }
+        if st.kind is std.sys.FileKind.File {
+            files.push((st.modified.ns, full, st.len))
+            total += st.len
+        }
+    }
+    if total <= max_bytes { return 0u64 }
+    files.sort_unstable_by(|a: (i64, str, u64), b: (i64, str, u64)| -> Ordering {
+        if a.0 != b.0 { return a.0.cmp(b.0) }
+        a.1.cmp(b.1)
+    })
+    let removed: u64 = 0u64
+    let left: u64 = total
+    for (_, path, len) in files {
+        if left <= max_bytes { break }
+        try {
+            std.sys.Fs.remove(path)?
+            removed += 1u64
+            left -= len
+        } catch {
+            std.sys.IoError { .. } => continue,
+        }
+    }
+    removed
+}
+
+/// Apply `FPT_CACHE_MAX_BYTES` if set.
+pub fn cache_prune_env(dir: str) needs { std.sys.Env, std.sys.Fs } {
+    if dir.len == 0 { return }
+    let raw: Option<str> = std.sys.Env.var("FPT_CACHE_MAX_BYTES")
+    let limit: u64 = match raw {
+        .Some(v) => v.parse_u64() ?? 0u64,
+        .None => 0u64,
+    }
+    if limit > 0u64 { let _ = cache_dir_prune(dir, limit) }
+}

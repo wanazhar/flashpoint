@@ -113,4 +113,5 @@ pub fn grep_cache_store(raw_args: [std.bytes.Bytes], root: std.bytes.Bytes, file
     append_u64(mut payload, count)
     payload.push_bytes(entries.view_of())
     std.sys.Fs.write_atomic(path, payload.view_of()) ?? return
+    cache_prune_env(base)
 }

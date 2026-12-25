@@ -36,6 +36,50 @@ struct IgnoreRule {
     base: std.bytes.Bytes,
     negated: bool,
     dir_only: bool,
+    anchored: bool,
+}
+
+priv fn str_find(hay: str, needle: str) -> Option<u64> {
+    if needle.len == 0 { return .Some(0) }
+    if needle.len > hay.len { return .None }
+    for i in 0..(hay.len - needle.len + 1) {
+        let ok: bool = true
+        for j in 0..needle.len {
+            if hay.byte(i + j) != needle.byte(j) { ok = false; break }
+        }
+        if ok { return .Some(i) }
+    }
+    .None
+}
+
+priv fn match_git_pattern(pattern: str, target: [u8], name: [u8]) -> bool {
+    let opts = GlobOptions { cross_separator: true, case_insensitive: false }
+    if glob_at_bytes_with(pattern, target, opts) { return true }
+    // `a/**/b` also matches `a/b`.
+    if str_find(pattern, "/**/") is .Some(at) {
+        let collapsed: str = pattern[0..at].clone()
+        collapsed.push("/")
+        collapsed.push(pattern[at + 4..pattern.len])
+        if glob_at_bytes_with(collapsed, target, opts) { return true }
+    }
+    // Leading `**/` matches at any depth.
+    if pattern.starts_with("**/") {
+        let rest: str = pattern[3..pattern.len].clone()
+        if glob_at_bytes_with(rest, target, opts) { return true }
+        if glob_at_bytes_with(rest, name, opts) { return true }
+        for i in 0..target.len {
+            if target[i] == '/' && glob_at_bytes_with(rest, target[i + 1..target.len], opts) { return true }
+        }
+    }
+    // Trailing `/**` matches the directory itself and everything below it.
+    if pattern.ends_with("/**") {
+        let prefix: str = pattern[0..pattern.len - 3].clone()
+        if glob_at_bytes_with(prefix, target, opts) { return true }
+        for i in 0..target.len {
+            if target[i] == '/' && glob_at_bytes_with(prefix, target[0..i], opts) { return true }
+        }
+    }
+    false
 }
 
 pub struct RawWalk {
@@ -182,11 +226,11 @@ priv fn rule_matches(rule: IgnoreRule, rel: [u8], name: [u8], is_dir: bool) -> b
     } else { rel }
     let target: [u8] = if target.len > 0 && target[0] == '/' { target[1..target.len] } else { target }
     let has_slash: bool = pattern_has_slash(rule.pattern)
-    if has_slash {
-        glob_at_bytes_with(rule.pattern, target, opts)
+    if has_slash || rule.anchored {
+        match_git_pattern(rule.pattern, target, name)
     } else {
         glob_at_bytes_with(rule.pattern, name, opts)
-            || glob_at_bytes_with(rule.pattern, target, opts)
+            || match_git_pattern(rule.pattern, target, name)
     }
 }
 
@@ -198,34 +242,47 @@ priv fn ignored(rules: [IgnoreRule], rel: [u8], name: [u8], is_dir: bool) -> boo
     result
 }
 
+priv fn load_rule_file(path: str, base: [u8], seed: Vec<IgnoreRule>) -> Vec<IgnoreRule> needs { std.sys.Fs } {
+    let rules: Vec<IgnoreRule> = seed.clone()
+    let text: str = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => return rules, std.Malformed { .. } => return rules }
+    for raw_line in text.split("\n") {
+        let line: str = raw_line.trim_end()
+        if line.len == 0 || line.starts_with("#") { continue }
+        let pattern: str = line
+        let negated: bool = pattern.starts_with("!")
+        if negated { pattern = pattern[1..pattern.len].clone() }
+        let dir_only: bool = pattern.ends_with("/")
+        if dir_only { pattern = pattern[0..pattern.len - 1].clone() }
+        let anchored: bool = pattern.starts_with("/")
+        if anchored { pattern = pattern[1..pattern.len].clone() }
+        if pattern.len == 0 { continue }
+        rules.push(IgnoreRule {
+            pattern: pattern.clone(),
+            base: std.bytes.Bytes.from_vec(base.to_vec()),
+            negated,
+            dir_only,
+            anchored,
+        })
+    }
+    rules
+}
+
 priv fn load_rules(dir: str, base: [u8], seed: Vec<IgnoreRule>) -> Vec<IgnoreRule> needs { std.sys.Fs } {
     let rules: Vec<IgnoreRule> = seed.clone()
     for file in [".gitignore", ".ignore"] {
         let path: str = std.path.join(dir, file)
-        let text: str = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => continue, std.Malformed { .. } => continue }
-        for raw_line in text.split("\n") {
-            let line: str = raw_line.trim_end()
-            if line.len == 0 || line.starts_with("#") { continue }
-            let pattern: str = line
-            let negated: bool = pattern.starts_with("!")
-            if negated { pattern = pattern[1..pattern.len].clone() }
-            let dir_only: bool = pattern.ends_with("/")
-            if dir_only { pattern = pattern[0..pattern.len - 1].clone() }
-            if pattern.len == 0 { continue }
-            rules.push(IgnoreRule {
-                pattern: pattern.clone(),
-                base: std.bytes.Bytes.from_vec(base.to_vec()),
-                negated,
-                dir_only,
-            })
-        }
+        let loaded = load_rule_file(path, base, rules.clone())
+        rules = loaded
     }
     rules
 }
 
 priv fn walk_root(root: std.bytes.Bytes, hidden: bool, no_ignore: bool, max_depth: Option<u64>, mut out: Vec<RawEntry>) needs { std.sys.Fs } {
     let root_str: str = std.text.from_utf8_lossy(root.view_of())
-    let initial_rules: Vec<IgnoreRule> = if no_ignore { Vec.with_capacity(0) } else { load_rules(root_str, b"", []) }
+    let initial_rules: Vec<IgnoreRule> = if no_ignore { Vec.with_capacity(0) } else {
+        let excluded = load_rule_file(std.path.join(root_str, ".git/info/exclude"), b"", [])
+        load_rules(root_str, b"", excluded)
+    }
     scan_dir(root, std.bytes.Bytes.new(), 0u64, hidden, no_ignore, max_depth, initial_rules, mut out)
 }
 
