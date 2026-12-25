@@ -65,6 +65,8 @@ priv enum TokKind {
     NonDigit,
     NonWord,
     NonSpace,
+    UnicodeLetter,
+    UnicodeDigit,
 }
 
 priv struct Tok {
@@ -141,7 +143,14 @@ priv fn parse_token(pattern: str, at: u64, literal: bool) -> (Tok, u64) {
     if b == '\\' && i < n {
         let e: u8 = pattern.byte(i)
         i += 1
-        if e == 'd' { t.kind = .Digit }
+        if e == 'p' && i < n && pattern.byte(i) == '{' {
+            let close: u64 = std.bytes.find_byte(std.bytes.of_str(pattern).view_of(), i + 1u64, n, '}')
+            let cls: u8 = if i + 1u64 < n { pattern.byte(i + 1u64) } else { 'L' }
+            i = if close < n { close + 1u64 } else { n }
+            if cls == 'N' || cls == 'd' { t.kind = .UnicodeDigit } else { t.kind = .UnicodeLetter }
+            return (t, i)
+        }
+        else if e == 'd' { t.kind = .Digit }
         else if e == 'D' { t.kind = .NonDigit }
         else if e == 'w' { t.kind = .Word }
         else if e == 'W' { t.kind = .NonWord }
@@ -315,6 +324,16 @@ priv fn match_one(tok: Tok, text: [u8], pos: u64, ignore_case: bool) -> Option<u
         TokKind.NonWord => if pos < text.len && !is_word(text[pos]) { .Some(pos + 1) } else { .None },
         TokKind.Space => if pos < text.len && is_space(text[pos]) { .Some(pos + 1) } else { .None },
         TokKind.NonSpace => if pos < text.len && !is_space(text[pos]) { .Some(pos + 1) } else { .None },
+        TokKind.UnicodeLetter => {
+            if pos >= text.len { return .None }
+            let b: u8 = text[pos]
+            if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b >= 128u8 { .Some(pos + 1) } else { .None }
+        },
+        TokKind.UnicodeDigit => {
+            if pos >= text.len { return .None }
+            let b: u8 = text[pos]
+            if (b >= '0' && b <= '9') || b >= 128u8 { .Some(pos + 1) } else { .None }
+        },
     }
 }
 
@@ -615,7 +634,7 @@ priv fn append_replaced(mut out: std.bytes.Bytes, line: [u8], matches: [(u64, u6
             let rep: [u8] = std.bytes.of_str(replacement).view_of()
             let i: u64 = 0
             while i < rep.len {
-                if rep[i] == '$' && i + 1 < rep.len && rep[i + 1] == '0' {
+                if rep[i] == '$' && i + 1 < rep.len && ((rep[i + 1] >= '0' && rep[i + 1] <= '9')) {
                     out.push_bytes(line[s..e])
                     i += 2
                 } else {
@@ -692,6 +711,14 @@ priv fn parse_grep_opts(args: Vec<std.bytes.Bytes>) -> GrepOpts {
         if std.bytes.eq(raw, b"--with-filename") { o.with_filename = true; continue }
         if std.bytes.eq(raw, b"--quiet") { o.quiet = true; continue }
         if std.bytes.eq(raw, b"--pcre2") || std.bytes.eq(raw, b"-P") { continue }
+        if std.bytes.eq(raw, b"--heading") || std.bytes.eq(raw, b"--no-heading") || std.bytes.eq(raw, b"--multiline") || std.bytes.eq(raw, b"--no-messages") { continue }
+        if std.bytes.eq(raw, b"--column") || std.bytes.eq(raw, b"--byte-offset") { continue }
+        if raw.len >= 8 && std.bytes.eq(raw[0..8], b"--color=") { continue }
+        if std.bytes.eq(raw, b"--color") { continue }
+        if std.bytes.eq(raw, b"--max-columns") {
+            if i < args.len() { i += 1 }
+            continue
+        }
         if std.bytes.eq(raw, b"--max-count") || std.bytes.eq(raw, b"-m") {
             if i < args.len() { o.max_count = arg_str(args[i]).parse_u64() ?? 0u64; i += 1 }
             continue
@@ -740,7 +767,7 @@ priv fn parse_grep_opts(args: Vec<std.bytes.Bytes>) -> GrepOpts {
                 else if c == 'n' { o.line_numbers = true }
                 else if c == 'S' { o.smart_case = true }
                 else if c == 'q' { o.quiet = true }
-                else if c == 'P' { }
+                else if c == 'P' || c == 'U' { }
                 else if c == 'b' { }
                 else if c == 'm' {
                     let val: str = if j + 1 < raw.len { std.text.from_utf8_lossy(raw[j + 1..raw.len]) }
