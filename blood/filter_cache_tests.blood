@@ -7,7 +7,7 @@ priv fn cache_test_input() -> std.bytes.Bytes {
     input
 }
 
-priv fn cached(input: [u8], query: str, null: bool, root: str) -> std.bytes.Bytes needs { std.tasks.Tasks, std.sys.Fs } {
+priv fn cached(input: [u8], query: str, null: bool, root: str) -> std.bytes.Bytes needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } {
     let .Some(out) = filter_flat_cached(input, query, null, root) else {
         assert false
         return std.bytes.Bytes.new()
@@ -24,7 +24,7 @@ priv fn uncached(input: [u8], query: str, null: bool) -> std.bytes.Bytes needs {
 }
 
 test "flat filter cache misses then returns raw cached output on a hit" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Env.Test } {
         let input = cache_test_input()
         let miss = cached(input.view_of(), "main", false, "/cache")
         let expected = uncached(input.view_of(), "main", false)
@@ -40,7 +40,7 @@ test "flat filter cache misses then returns raw cached output on a hit" {
 }
 
 test "flat filter cache changed input uses a new key" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Env.Test } {
         let input = cache_test_input()
         let _ = cached(input.view_of(), "main", false, "/cache")
         let entries = std.sys.Fs.list("/cache")?
@@ -57,7 +57,7 @@ test "flat filter cache changed input uses a new key" {
 }
 
 test "flat filter cache separates query and null keys" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Env.Test } {
         let input = cache_test_input()
         let folded = cached(input.view_of(), "main", false, "/cache")
         let sensitive = cached(input.view_of(), "Main", false, "/cache")
@@ -70,7 +70,7 @@ test "flat filter cache separates query and null keys" {
 }
 
 test "flat filter cache bypasses small inputs" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Env.Test } {
         let out = cached(b"src/main.rs\n", "main", false, "/cache")
         assert std.bytes.eq(out.view_of(), b"src/main.rs\n")
         assert !std.sys.Fs.exists("/cache")?
@@ -78,7 +78,7 @@ test "flat filter cache bypasses small inputs" {
 }
 
 test "flat filter cache bypasses general queries" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Env.Test } {
         let input = cache_test_input()
         for query in ["", "two words", "white\tspace", "!main", "^src", "'main", "main$", "src\\main", "máin"] {
             assert filter_flat_cached(input.view_of(), query, false, "/cache") is .None
@@ -88,7 +88,7 @@ test "flat filter cache bypasses general queries" {
 }
 
 test "flat filter cache read and atomic publish failures fall back" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Env.Test } {
         let input = cache_test_input()
         let _ = cached(input.view_of(), "main", false, "/seed")
         let entries = std.sys.Fs.list("/seed")?
@@ -103,7 +103,7 @@ test "flat filter cache read and atomic publish failures fall back" {
 }
 
 test "flat filter cache file versions get distinct identities" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Env.Test } {
         let input = cache_test_input()
         let before = FilterFileStamp { dev: 1, ino: 2, len: 3, mtime_sec: 4, mtime_nsec: 5, ctime_sec: 6, ctime_nsec: 7 }
         let after = FilterFileStamp { dev: 1, ino: 2, len: 3, mtime_sec: 4, mtime_nsec: 5, ctime_sec: 6, ctime_nsec: 8 }
@@ -117,7 +117,7 @@ test "flat filter cache file versions get distinct identities" {
 }
 
 test "regular file cache can hit before reading stdin" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Env.Test } {
         let input = cache_test_input()
         let stamp = FilterFileStamp { dev: 1, ino: 2, len: input.len(), mtime_sec: 4, mtime_nsec: 5, ctime_sec: 6, ctime_nsec: 7 }
         assert filter_cache_read("main", false, .Some(stamp), "/cache") is .None
@@ -138,7 +138,7 @@ test "regular file cache can hit before reading stdin" {
 }
 
 test "flat filter cache directory creation failure falls back" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Env.Test } {
         std.sys.Fs.write("/cache-file", b"not-a-directory")?
         let input = cache_test_input()
         let out = cached(input.view_of(), "main", false, "/cache-file")
@@ -170,5 +170,17 @@ test "cache directory prune removes entries under a byte cap" {
         assert removed == 1u64
         let stats = cache_dir_stats("/cache")
         assert stats.0 == 1u64 && stats.1 == 6u64
+    }
+}
+
+test "filter cache enforces the byte limit after a write" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Env.Test } {
+        std.sys.Env.Test.set("FPT_CACHE_MAX_BYTES", "1")
+        let input = cache_test_input()
+        let before = FilterFileStamp { dev: 1, ino: 2, len: input.len(), mtime_sec: 4, mtime_nsec: 5, ctime_sec: 6, ctime_nsec: 7 }
+        let out = filter_flat_cached_with_stamp(input.view_of(), "main", false, .Some(before), "/cache")
+        assert out is .Some(_)
+        let entries = std.sys.Fs.list("/cache")?
+        assert entries.len() == 0u64
     }
 }

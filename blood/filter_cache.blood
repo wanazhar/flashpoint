@@ -77,7 +77,7 @@ pub fn filter_cache_read(query: str, null: bool, stamp: Option<FilterFileStamp>,
 
 /// Filter through the flat parallel implementation, using a raw-output cache for large
 /// eligible inputs. Cache I/O failures are misses and never displace normal computation.
-pub fn filter_flat_cached_with_stamp(input: [u8], query: str, null: bool, stamp: Option<FilterFileStamp>, cache_root: str) -> Option<std.bytes.Bytes> needs { std.tasks.Tasks, std.sys.Fs } {
+pub fn filter_flat_cached_with_stamp(input: [u8], query: str, null: bool, stamp: Option<FilterFileStamp>, cache_root: str) -> Option<std.bytes.Bytes> needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } {
     if cache_root.len == 0 || input.len < FILTER_CACHE_MIN_BYTES || !filter_cache_query_eligible(query) {
         return filter_flat_parallel(input, query, null)
     }
@@ -90,11 +90,12 @@ pub fn filter_flat_cached_with_stamp(input: [u8], query: str, null: bool, stamp:
     let .Some(out) = filter_flat_parallel(input, query, null) else { return .None }
     std.sys.Fs.make_dir_all(cache_root) ?? return .Some(out)
     std.sys.Fs.write_atomic(path, out.view_of()) ?? return .Some(out)
+    cache_prune_env(cache_root)
     .Some(out)
 }
 
 /// Stream-backed entry point. With no file stamp it hashes the complete input.
-priv fn filter_flat_cached(input: [u8], query: str, null: bool, cache_root: str) -> Option<std.bytes.Bytes> needs { std.tasks.Tasks, std.sys.Fs } {
+priv fn filter_flat_cached(input: [u8], query: str, null: bool, cache_root: str) -> Option<std.bytes.Bytes> needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } {
     filter_flat_cached_with_stamp(input, query, null, .None, cache_root)
 }
 
@@ -171,13 +172,15 @@ pub fn cache_dir_prune(dir: str, max_bytes: u64) -> u64 needs { std.sys.Fs } {
     removed
 }
 
-/// Apply `FPT_CACHE_MAX_BYTES` if set.
+pub const DEFAULT_CACHE_MAX_BYTES: u64 = 67_108_864u64
+
+/// Apply `FPT_CACHE_MAX_BYTES`, defaulting to 64 MiB per result-cache directory.
 pub fn cache_prune_env(dir: str) needs { std.sys.Env, std.sys.Fs } {
     if dir.len == 0 { return }
     let raw: Option<str> = std.sys.Env.var("FPT_CACHE_MAX_BYTES")
     let limit: u64 = match raw {
-        .Some(v) => v.parse_u64() ?? 0u64,
-        .None => 0u64,
+        .Some(v) => v.parse_u64() ?? DEFAULT_CACHE_MAX_BYTES,
+        .None => DEFAULT_CACHE_MAX_BYTES,
     }
     if limit > 0u64 { let _ = cache_dir_prune(dir, limit) }
 }

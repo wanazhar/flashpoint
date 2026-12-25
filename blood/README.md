@@ -67,7 +67,7 @@ fpt --completions SHELL    emit bash, zsh, fish, or PowerShell completions
   - Literal `--grep` uses a trigram Bloom content index, built by `--index` or
     lazily on first use. Grep rebuilds missing or stale records while scanning
     and atomically publishes the updated snapshot. Older FPTCTX03 files are
-    discarded on next use because FPTCTX04 also checks the inode.
+    discarded on next use because FPTCTX05 also checks the inode.
     For small edits, a checksummed `.delta` file holds up to 64 changed records
     and at most one quarter of the base index by count. Larger batches and
     membership changes rewrite the snapshot. Missing or invalid deltas fall
