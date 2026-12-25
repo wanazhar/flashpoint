@@ -1,7 +1,13 @@
 /// Background query ranking with newest-query coalescing and wake-on-result.
 namespace fpt
 
+pub struct RankMetadata {
+    boosts: Vec<u64> = [],
+    statuses: Vec<GitStatus> = [],
+}
+
 pub enum RankMsg {
+    MetadataReady,
     Ranked { query: str, hits: Vec<Ranked> },
 }
 
@@ -30,10 +36,11 @@ priv fn can_refine(previous: str, query: str) -> bool {
 }
 
 /// Score complete queries in the background and wake the UI for every result.
-pub fn rank_worker(paths: Paths, boosts: [u64], statuses: [GitStatus], commands: std.sync.Channel<str>, move results: std.sync.Sink<RankMsg>, waker: terminal.Waker)
+pub fn rank_worker(paths: Paths, metadata: std.sync.Channel<RankMetadata>, commands: std.sync.Channel<str>, move results: std.sync.Sink<RankMsg>, waker: terminal.Waker)
     needs { std.tasks.Tasks }
 
 {
+    let weights = RankMetadata {}
     let previous_query: str = ""
     let previous_ids: Vec<u64> = []
     let refinable: bool = false
@@ -44,12 +51,16 @@ pub fn rank_worker(paths: Paths, boosts: [u64], statuses: [GitStatus], commands:
             .None => try { commands.recv()? } catch { std.sync.ChannelClosed {} => break },
         }
         pending = .None
+        if metadata.try_recv() is .Ok(fresh) {
+            weights = move fresh
+            refinable = false
+        }
         let filters = picker_query_tokens(query)
         let refine: bool = refinable && can_refine(previous_query, query)
         let hits = if refine {
-            rank_boosted_ids(paths, query, previous_ids.view_of(), boosts)
+            rank_boosted_ids(paths, query, previous_ids.view_of(), weights.boosts.view_of())
         } else {
-            let (ranked, replacement) = rank_interruptible(paths, filters, boosts, statuses, commands)
+            let (ranked, replacement) = rank_interruptible(paths, filters, weights.boosts.view_of(), weights.statuses.view_of(), commands)
             if replacement.is_some() {
                 pending = replacement
                 continue
