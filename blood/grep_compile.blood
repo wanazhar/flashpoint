@@ -84,8 +84,51 @@ priv fn lower(b: u8) -> u8 {
     if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
 }
 
-priv fn is_word(b: u8) -> bool {
-    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b >= 128u8
+priv fn word_scalar(c: std.text.Char) -> bool {
+    std.text.is_alphabetic(c) || std.text.is_alphanumeric(c) || c == std.text.Char('_')
+}
+
+priv fn decode_scalar(text: [u8], pos: u64) -> Option<(std.text.Char, u64)> {
+    if pos >= text.len { return .None }
+    let decoded = try {
+        std.bytes.decode_utf8_at(text, pos)?
+    } catch {
+        std.Malformed { .. } => return .None,
+    }
+    .Some((decoded.c, decoded.len))
+}
+
+priv fn is_word_at(text: [u8], pos: u64) -> bool {
+    if pos >= text.len { return false }
+    let b: u8 = text[pos]
+    if b < 128u8 {
+        return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+    }
+    let maybe = decode_scalar(text, pos)
+    if maybe is .Some(value) {
+        let (c, _) = value
+        return word_scalar(c)
+    }
+    b >= 128u8
+}
+
+priv fn is_word_before(text: [u8], pos: u64) -> bool {
+    if pos == 0u64 { return false }
+    let last: u8 = text[pos - 1u64]
+    if last < 128u8 { return is_word_at(text, pos - 1u64) }
+    let start: u64 = pos - 1u64
+    let mut_s: u64 = start
+    let steps: u64 = 0u64
+    while mut_s > 0u64 && steps < 4u64 && (text[mut_s] & 0xC0u8) == 0x80u8 {
+        mut_s -= 1u64
+    }
+    let maybe = decode_scalar(text, mut_s)
+    if maybe is .Some(value) {
+        let (c, len) = value
+        if mut_s + len == pos { return word_scalar(c) }
+        return true
+    }
+    true
 }
 
 priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
@@ -417,7 +460,7 @@ priv fn needs_nfa(pattern: str) -> bool {
     while i < pattern.len {
         let b: u8 = pattern.byte(i)
         if b == '\\' && i + 1u64 < pattern.len {
-            if pattern.byte(i + 1u64) == 'p' { return true }
+            if pattern.byte(i + 1u64) == 'p' || pattern.byte(i + 1u64) == 'w' || pattern.byte(i + 1u64) == 'W' || pattern.byte(i + 1u64) == 'b' { return true }
             i += 2u64
             continue
         }
@@ -491,7 +534,7 @@ priv fn finish_regex(move alts: Vec<Vec<Tok>>, ignore_case: bool) -> Regex {
         if alt.len() == 0 { all_lit = false; break }
         let text: str = ""
         for tok in alt {
-            if !(tok.kind is TokKind.Lit) || tok.min != 1u64 || tok.max != 1u64 { all_lit = false; break }
+            if !(tok.kind is TokKind.Lit) || tok.min != 1u64 || tok.max != 1u64 || tok.ch >= 128u8 { all_lit = false; break }
             text.push_byte(tok.ch)
         }
         if !all_lit { break }

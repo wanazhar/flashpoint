@@ -35,8 +35,8 @@ priv fn match_one(tok: Tok, text: [u8], pos: u64, ignore_case: bool) -> Option<u
         },
         TokKind.End => if pos == text.len { .Some(pos) } else { .None },
         TokKind.Boundary => {
-            let before: bool = pos > 0 && is_word(text[pos - 1])
-            let after: bool = pos < text.len && is_word(text[pos])
+            let before: bool = is_word_before(text, pos)
+            let after: bool = is_word_at(text, pos)
             if before != after { .Some(pos) } else { .None }
         },
         TokKind.Any => if pos < text.len && text[pos] != '\n' { .Some(pos + 1) } else { .None },
@@ -52,8 +52,32 @@ priv fn match_one(tok: Tok, text: [u8], pos: u64, ignore_case: bool) -> Option<u
         },
         TokKind.Digit => if pos < text.len && is_digit(text[pos]) { .Some(pos + 1) } else { .None },
         TokKind.NonDigit => if pos < text.len && !is_digit(text[pos]) { .Some(pos + 1) } else { .None },
-        TokKind.Word => if pos < text.len && is_word(text[pos]) { .Some(pos + 1) } else { .None },
-        TokKind.NonWord => if pos < text.len && !is_word(text[pos]) { .Some(pos + 1) } else { .None },
+        TokKind.Word => {
+            if pos >= text.len { return .None }
+            let b: u8 = text[pos]
+            if b < 128u8 {
+                if is_word_at(text, pos) { .Some(pos + 1u64) } else { .None }
+            } else {
+                let maybe = decode_scalar(text, pos)
+                if maybe is .Some(value) {
+                    let (c, len) = value
+                    if word_scalar(c) { .Some(pos + len) } else { .None }
+                } else { .None }
+            }
+        },
+        TokKind.NonWord => {
+            if pos >= text.len { return .None }
+            let b: u8 = text[pos]
+            if b < 128u8 {
+                if !is_word_at(text, pos) { .Some(pos + 1u64) } else { .None }
+            } else {
+                let maybe = decode_scalar(text, pos)
+                if maybe is .Some(value) {
+                    let (c, len) = value
+                    if !word_scalar(c) { .Some(pos + len) } else { .None }
+                } else { .Some(pos + 1u64) }
+            }
+        },
         TokKind.Space => if pos < text.len && is_space(text[pos]) { .Some(pos + 1) } else { .None },
         TokKind.NonSpace => if pos < text.len && !is_space(text[pos]) { .Some(pos + 1) } else { .None },
         TokKind.UnicodeLetter => {
@@ -485,8 +509,8 @@ priv fn verify_literal_at(text: [u8], lit: str, pos: u64, ci: bool) -> bool {
 
 priv fn literal_boundary_ok(text: [u8], pos: u64, end: u64, word: bool) -> bool {
     if !word { return true }
-    let left_ok: bool = pos == 0 || !is_word(text[pos - 1])
-    let right_ok: bool = end >= text.len || !is_word(text[end])
+    let left_ok: bool = !is_word_before(text, pos)
+    let right_ok: bool = !is_word_at(text, end)
     left_ok && right_ok
 }
 
@@ -571,8 +595,8 @@ priv fn literal_matches(re: Regex, text: [u8], word: bool) -> Vec<(u64, u64)> {
             let .Some(s) = maybe else { break }
             let e: u64 = s + lit.len
             let accept: bool = if word {
-                let left_ok: bool = s == 0 || !is_word(text[s - 1])
-                let right_ok: bool = e >= text.len || !is_word(text[e])
+                let left_ok: bool = !is_word_before(text, s)
+                let right_ok: bool = !is_word_at(text, e)
                 left_ok && right_ok
             } else { true }
             if accept {
@@ -609,8 +633,8 @@ priv fn find_matches(re: Regex, text: [u8], word: bool) -> Vec<(u64, u64)> {
         if found is .None { break }
         let .Some((s, e)) = found else { break }
         let accept: bool = if word {
-            let left_ok: bool = s == 0 || !is_word(text[s - 1])
-            let right_ok: bool = e >= text.len || !is_word(text[e])
+            let left_ok: bool = !is_word_before(text, s)
+            let right_ok: bool = !is_word_at(text, e)
             left_ok && right_ok
         } else { true }
         if accept {
@@ -632,8 +656,8 @@ priv fn literal_match_exists(re: Regex, text: [u8], word: bool) -> bool {
             let .Some(pos) = maybe else { break }
             let end: u64 = pos + lit.len
             let accept: bool = if word {
-                let left_ok: bool = pos == 0 || !is_word(text[pos - 1])
-                let right_ok: bool = end >= text.len || !is_word(text[end])
+                let left_ok: bool = !is_word_before(text, pos)
+                let right_ok: bool = !is_word_at(text, end)
                 left_ok && right_ok
             } else { true }
             if accept { return true }
