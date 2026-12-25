@@ -102,15 +102,28 @@ mtime, and inode; edits force a fresh search.
 
 ## Memory, binary, storage, compile
 
-Earlier retained measurement batch, before the final pure-Blood modules were
-added; re-measure these figures before making release claims:
+[Blood 0.0.23 release sample](../bench/results/release-metrics-7c560be.json) at
+`7c560be` on shared Linux aarch64 (2 vCPU). These are single runs, not
+medians. No Rust build was measured alongside this sample.
 
-- Warm R1 peak RSS: `ini` 34.4 MiB, `src/main` 5.3 MiB, `kernel` 14.5 MiB
-  versus Rust about 93.8 MiB; cold R1 RSS was 76.6–95.7 MiB.
-- Binary size: Rust 3.07 MiB, Blood 4.53 MiB (Blood 1.48x larger).
-- Project build storage: Rust `target/` 923 MiB, Blood `.blood/` 855 MiB.
-- Compile times: cold release 234.9 s versus 173.4 s; single-file incremental
-  40.5 s versus 1.6 s; no-op 0.19 s versus 0.20 s.
+| Measurement | Result |
+|---|---:|
+| Release executable | 1.45 MiB (1,517,872 bytes) |
+| Isolated Blood compiler cache after release build | 130.4 MiB |
+| Cold release build | 40.61 s |
+| No-op release build | 0.01 s |
+| Single-file incremental release build | 3.32 s |
+| 100K uncached stdin paths, peak RSS | 11.09 MiB |
+| Unindexed `/usr/include` literal scan, peak RSS | 8.66 MiB |
+
+Build timing starts in a fresh worktree with Blood already installed and
+`XDG_CACHE_HOME` set to an empty, private directory. Time the release command
+with GNU time, repeat it unchanged for the no-op, then change one error string
+in `main.blood` and time it again. OS page caches are not flushed. Cache
+storage is allocated space (`du -s -B1 "$XDG_CACHE_HOME/blood"`) after the
+first build, including generated toolchain and codegen caches. It excludes
+the installed compiler and output executable. RSS comes from `bench/memory.py`
+and uses different workloads from the historical warm and cold R1 figures.
 
 ## Harnesses
 
