@@ -19,7 +19,7 @@ priv fn make_fixture(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 test "walk honors hidden ignore depth extension include and exclude" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, walk.DarwinBulkSys } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("fpt-walk")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root: str = tmp.path()
@@ -61,7 +61,7 @@ test "walk honors hidden ignore depth extension include and exclude" {
 }
 
 test "walk does not apply rgignore but keeps shared ignore files" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, walk.DarwinBulkSys } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("fpt-ignore-tool")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root: str = tmp.path()
@@ -79,7 +79,7 @@ test "walk does not apply rgignore but keeps shared ignore files" {
 }
 
 test "walk filters files directories symlinks executables and empty entries" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.os.Libc, walk.DarwinBulkSys } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("fpt-types")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root: str = tmp.path()
@@ -122,7 +122,7 @@ test "walk filters files directories symlinks executables and empty entries" {
 }
 
 test "walk follows symlinked files and directories without looping" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, walk.DarwinBulkSys } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("fpt-follow")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root: str = tmp.path()
@@ -147,7 +147,7 @@ test "walk follows symlinked files and directories without looping" {
 }
 
 test "walk CLI globs cross directories and never reinclude exclusions" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, walk.DarwinBulkSys } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("fpt-globs")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root: str = tmp.path()

@@ -19,7 +19,7 @@ pub fn preview_send_latest(ch: std.sync.Channel<std.bytes.Bytes>, move path: std
 
 /// Read selected files in the background and wake the UI for each result.
 pub fn preview_worker(commands: std.sync.Channel<std.bytes.Bytes>, move results: std.sync.Sink<PreviewMsg>, waker: terminal.Waker)
-    needs { std.sys.Fs, terminal.TermWakeSys }
+    needs { std.sys.Fs }
 {
     let last_path: std.bytes.Bytes = std.bytes.Bytes.new()
     loop {

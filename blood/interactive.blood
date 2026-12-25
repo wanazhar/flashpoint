@@ -1,75 +1,29 @@
-/// Hosted terminal loop for the interactive path picker.
+/// Native interactive terminal loop for the path picker.
 namespace fpt
 
-priv const PICKER_POLL_NS: u64 = 16_000_000
-
-priv fn picker_flush(mut rt: tui.Runtime<RankMsg>, mut h: terminal.Host, mut s: PickerState) -> bool
-    needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup }
-{
-    terminal.clear(mut rt.grid)
-    picker_paint_grid(mut rt.grid, mut s)
-    let _ = rt.commit()
-    let ok = rt.flush(mut h)
-    if ok {
-        rt.dirty = false
-        rt.layout_dirty = false
-    }
-    ok
-}
-
-priv fn picker_ctrl_c(ev: terminal.Event) -> bool {
+priv fn ctrl_c_event(ev: terminal.Event) -> bool {
     if ev is terminal.Event.Key { code, mods, kind, .. } {
         if kind == terminal.KEY_RELEASE { return false }
-        return code == 3 || ((mods & terminal.MOD_CTRL) != 0 && (code == 99 || code == 67))
+        return code == 3u32 || ((mods & terminal.MOD_CTRL) != 0 && (code == 99u32 || code == 67u32))
     }
     false
 }
 
-priv fn picker_drain_results(mut rt: tui.Runtime<RankMsg>, ch: std.sync.Channel<RankMsg>, mut s: PickerState) {
-    let drained: u64 = 0
-    while drained < 256 {
-        match ch.try_recv() {
-            .Ok(RankMsg.Ranked { query, hits }) => {
-                s.apply_rank(query, move hits)
-                rt.mark_dirty()
-                drained += 1
-            },
-            .Err(_) => break,
-        }
-    }
-}
-
-priv fn picker_drain_previews(mut rt: tui.Runtime<RankMsg>, ch: std.sync.Channel<PreviewMsg>, mut s: PickerState) {
-    let drained: u64 = 0
-    while drained < 256 {
-        match ch.try_recv() {
-            .Ok(PreviewMsg.Loaded { path, text }) => {
-                s.apply_preview(path, text)
-                rt.mark_dirty()
-                drained += 1
-            },
-            .Err(_) => break,
-        }
-    }
-}
-
-priv fn picker_request_preview(s: PickerState, ch: std.sync.Channel<std.bytes.Bytes>, mut requested: std.bytes.Bytes) {
-    if !s.show_preview { return }
-    if s.selected_path() is .Some(path) {
-        if !std.bytes.eq(requested.view_of(), path.view_of()) {
-            requested = path.clone()
-            preview_send_latest(ch, move path)
+priv fn sync_preview(mut state: PickerState, mut last_preview: std.bytes.Bytes) needs { std.sys.Fs } {
+    if !state.show_preview { last_preview = std.bytes.Bytes.new(); return }
+    if state.selected_path() is .Some(path) {
+        if !std.bytes.eq(last_preview.view_of(), path.view_of()) {
+            last_preview = path.clone()
+            let text: str = load_preview_text(path.view_of())
+            state.apply_preview(path, text)
         }
     }
 }
 
 /// Collect candidates once, run the picker, then print accepted raw paths after the
-/// terminal has closed. Ranking runs on a worker with newest-query coalescing.
+/// terminal has closed.
 pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
-    needs {
-        std.sys.Fs, std.sys.Env, std.os.Libc, std.tasks.Tasks,
-        walk.DarwinBulkSys, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
-    }
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Tty, std.os.Libc }
 {
     let paths: Paths = if can_use_path_cache(opts) {
         match load_index(opts.root, false, index_cache_for(opts)) {
@@ -81,96 +35,46 @@ pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
     }
     let state = PickerState.new(move paths)
     state.show_preview = true
-    let config = tui.RunConfig { title: "fpt", probes: false }
-    let rt = tui.Runtime.new<RankMsg>(100, 30, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
-    let wake = terminal.WakeChannel.open()
-    defer terminal.WakeChannel.close(move wake)
-    let waker = wake.waker()
-    let result_ch = std.sync.Channel.new<RankMsg>(2)
-    let command_ch = std.sync.Channel.new<str>(1)
-    let preview_cmd = std.sync.Channel.new<std.bytes.Bytes>(1)
-    let preview_res = std.sync.Channel.new<PreviewMsg>(2)
-    let preview_waker = wake.waker()
-    let status = 0
-    let worker_paths = state.paths.clone()
     let frecency = FrecencyStore.load_for(opts.root)
     let boosts = frecency.boosts(state.paths)
     state.apply_rank("", rank_boosted(state.paths, "", boosts.view_of()))
-    scope {
-        let worker = fork {
-            rank_worker(worker_paths, boosts.view_of(), command_ch, result_ch.sink(), waker)
+
+    let h = terminal.TerminalHost.open() catch { std.sys.IoError { .. } => return 2 }
+    let grid: terminal.Grid = terminal.Grid.new(h.cols, h.rows)
+    let dirty: bool = true
+    let quit: bool = false
+    let last_preview: std.bytes.Bytes = std.bytes.Bytes.new()
+    let fd: std.os.Fd = std.os.from_raw(0)
+    while !quit {
+        sync_preview(mut state, mut last_preview)
+        if dirty {
+            picker_paint_grid(mut grid, mut state)
+            h.draw(grid)
+            dirty = false
         }
-        let preview_task = fork {
-            preview_worker(preview_cmd, preview_res.sink(), preview_waker)
-        }
-        let h = tui.open_host(config)
-        if !h.is_tty() {
-            status = terminal.Host.close(move h)
-        } else {
-            let ws = h.size()
-            if ws.ws_col > 0 && ws.ws_row > 0 { rt.resize(ws.ws_col, ws.ws_row) }
-            let scratch: [u8; 4096] = [0; 4096]
-            let events = Vec.with_capacity<terminal.Event>(64)
-            let requested_preview: std.bytes.Bytes = std.bytes.Bytes.new()
-            let quit = false
-            while !quit && h.is_tty() {
-                picker_drain_results(mut rt, result_ch, mut state)
-                picker_drain_previews(mut rt, preview_res, mut state)
-                picker_request_preview(state, preview_cmd, mut requested_preview)
-                if rt.is_dirty() && !picker_flush(mut rt, mut h, mut state) {
-                    status = 1
-                    break
-                }
-                let ready = rt.poll_host(mut h, wake, PICKER_POLL_NS, mut scratch)
-                if ready < 0 {
-                    status = 1
-                    break
-                }
-                if ready != 0 || rt.rx.len() > 0 {
-                    events.clear()
-                    rt.step_bytes(b"", h.now(), mut events)
-                    h.sync_input_deadline(rt.keys.deadline)
-                    for ev in events.view_of() {
-                        let routed = rt.route_event(ev)
-                        let action = if routed is .Some(ix) {
-                            match rt.msg_at(ix) {
-                                .Some(RankMsg.Ranked { query, hits }) => {
-                                    state.apply_rank(query, move hits)
-                                    tui.Action.Redraw
-                                },
-                                .None => tui.Action.None,
-                            }
-                        } else {
-                            let before = state.query()
-                            let action = state.handle_event(ev)
-                            let after = state.query()
-                            if before != after { rank_send_latest(command_ch, move after) }
-                            action
-                        }
-                        match action {
-                            .Quit => { quit = true; break },
-                            .Redraw => rt.mark_dirty(),
-                            .None => if picker_ctrl_c(ev) { quit = true; break },
-                        }
-                    }
-                    rt.compact_rx()
-                }
+        let buf: [u8; 4096] = [0; 4096]
+        let n: u64 = std.os.read(fd, mut buf) catch { std.os.Errno { .. } => break }
+        if n == 0u64 { break }
+        let events: Vec<terminal.Event> = Vec.with_capacity(16)
+        terminal.decode_input(buf[0..n], mut events)
+        for ev in events {
+            let before_query: str = state.query()
+            let action = state.handle_event(ev)
+            if state.query() != before_query {
+                let query: str = state.query()
+                state.apply_rank(query, rank_boosted(state.paths, query, boosts.view_of()))
             }
-            let close_status = terminal.Host.close(move h)
-            if status == 0 { status = close_status }
+            if action is tui.Action.Quit { quit = true; break }
+            if action is tui.Action.Redraw || state.query() != before_query {
+                dirty = true
+            } else if ctrl_c_event(ev) {
+                quit = true
+                break
+            }
         }
-        std.sync.Channel.close(command_ch)
-        std.sync.Channel.close(result_ch)
-        std.sync.Channel.close(preview_cmd)
-        std.sync.Channel.close(preview_res)
-        worker.cancel()
-        preview_task.cancel()
     }
-    std.sync.Channel.release(command_ch)
-    std.sync.Channel.release(result_ch)
-    std.sync.Channel.release(preview_cmd)
-    std.sync.Channel.release(preview_res)
-    if status != 0 { return 2 }
+    let _ = std.os.into_raw(move fd)
+    let _ = h.close()
     if state.status() is PickerStatus.Cancelled { return 0 }
     frecency.record_and_save(state.accepted())
     for path in state.accepted() {

@@ -230,13 +230,13 @@ priv fn render_all(paths: Paths, json: bool, null: bool) -> std.bytes.Bytes {
     out
 }
 
-priv fn hit_paths(paths: Paths, hits: [fuzzy.Ranked]) -> Vec<std.bytes.Bytes> {
+priv fn hit_paths(paths: Paths, hits: [Ranked]) -> Vec<std.bytes.Bytes> {
     let out: Vec<std.bytes.Bytes> = Vec.with_capacity(hits.len)
     for hit in hits { out.push(std.bytes.Bytes.from_vec(paths.get(hit.index).to_vec())) }
     out
 }
 
-priv fn render_ranked(paths: Paths, hits: [fuzzy.Ranked], statuses: [GitStatus], json: bool, null: bool) -> std.bytes.Bytes {
+priv fn render_ranked(paths: Paths, hits: [Ranked], statuses: [GitStatus], json: bool, null: bool) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.with_capacity(paths.total_bytes() + hits.len)
     for position in 0..hits.len {
         let hit = hits[position]
@@ -279,12 +279,12 @@ priv fn cache_root(opts: Options) -> str needs { std.sys.Env } {
 }
 
 priv fn search_paths(opts: Options, query: str, mut out: std.bytes.Bytes) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, walk.DarwinBulkSys }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc }
 {
     if can_use_path_cache(opts) {
         if daemon_query(opts.root, query, daemon_cache_base()) is .Some(remote) {
-            let hits: Vec<fuzzy.Ranked> = Vec.with_capacity(remote.len())
-            for i in 0..remote.len() { hits.push(fuzzy.Ranked { index: i, score: 0 }) }
+            let hits: Vec<Ranked> = Vec.with_capacity(remote.len())
+            for i in 0..remote.len() { hits.push(Ranked { index: i, score: 0 }) }
             let found: bool = hits.len() > 0
             let statuses: Vec<GitStatus> = if opts.git_status { git_annotations(opts.root, hit_paths(remote, hits.view_of())) } else { Vec.new() }
             out.push_bytes(render_ranked(remote, hits.view_of(), statuses.view_of(), opts.json_lines, opts.null).view_of())
@@ -308,7 +308,7 @@ priv fn search_paths(opts: Options, query: str, mut out: std.bytes.Bytes) -> u8
 }
 
 priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
-    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys }
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Tty, std.os.Libc, std.os.ExitCleanup }
     fails { Fault, std.sys.IoError }
 {
     match opts.mode {
@@ -422,7 +422,7 @@ priv fn write_quiet_epipe(bytes: [u8]) -> u8 needs { std.sys.Stdio } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.os.Argv, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, std.sys.Clock.Live, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.os.Argv, std.os.Libc, std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.Tty.Live, std.os.ExitCleanup } {
         std.sys.Process.ignore_sigpipe()
         let raw_args: Vec<std.bytes.Bytes> = std.os.args_bytes()
         if exec_grep(raw_args.view_of()) is .Some(code) { return code }

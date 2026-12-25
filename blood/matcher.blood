@@ -1,5 +1,11 @@
-/// Nucleo-compatible query atoms over Blood's Smith-Waterman fuzzy engine.
+/// Nucleo-compatible query atoms and a native Blood fuzzy scorer.
 namespace fpt
+
+@derive(Copy)
+pub struct Ranked {
+    pub index: u64,
+    pub score: i64,
+}
 
 @derive(Copy)
 priv enum AtomKind {
@@ -21,7 +27,7 @@ priv struct CompiledTerm {
     negate: bool,
     normalize: bool,
     text: str,
-    slot: fuzzy.AnchorSlot,
+    case_sensitive: bool,
 }
 
 /// Split only on unescaped ASCII spaces, matching nucleo_matcher::pattern_atoms.
@@ -40,8 +46,8 @@ priv fn next_atom(query: str, at: u64) -> Option<AtomToken> {
     .Some(AtomToken { start, end: i })
 }
 
-/// Parse one Nucleo atom. In particular, paired quotes have no special meaning,
-/// and negated plain terms are substring matches rather than inverse-fuzzy matches.
+/// Parse one Nucleo atom. Paired quotes have no special meaning, and negated plain
+/// terms are substring matches rather than inverse-fuzzy matches.
 priv fn parse_atom(query: str, token: AtomToken) -> Option<CompiledTerm> {
     let lo: u64 = token.start
     let hi: u64 = token.end
@@ -79,9 +85,23 @@ priv fn parse_atom(query: str, token: AtomToken) -> Option<CompiledTerm> {
     let text: str = std.text.replace(query[lo..hi].clone(), "\\ ", " ")
     if append_dollar { text.push("$") }
     if text.len == 0 { return .None }
-    let fold: fuzzy.CaseFold = fuzzy.fold_of(.Smart, text)
     let normalize: bool = normalization_enabled(text)
-    .Some(CompiledTerm { kind, negate, normalize, text: text.clone(), slot: fuzzy.AnchorSlot.new(text, fold) })
+    let case_sensitive: bool = text_has_upper(text)
+    .Some(CompiledTerm {
+        kind,
+        negate,
+        normalize,
+        text: text.clone(),
+        case_sensitive,
+    })
+}
+
+priv fn text_has_upper(text: str) -> bool {
+    for i in 0..text.len {
+        let b: u8 = text.byte(i)
+        if b >= 'A' && b <= 'Z' { return true }
+    }
+    false
 }
 
 priv fn compile_terms(query: str) -> (Vec<CompiledTerm>, bool) {
@@ -109,14 +129,14 @@ pub fn compile_candidate_query(query: str) -> CandidateQuery {
     CandidateQuery { terms, any_norm }
 }
 
-pub fn score_candidate_query(query: CandidateQuery, mut m: fuzzy.Matcher, path: [u8]) -> Option<i64> {
+pub fn score_candidate_query(query: CandidateQuery, path: [u8]) -> Option<i64> {
     let normalized: std.bytes.Bytes = std.bytes.Bytes.new()
     let use_norm: bool = query.any_norm && !std.bytes.is_ascii(path)
     if use_norm { normalized = normalize_bytes(path) }
     let score: i64 = 0
     for term in query.terms {
         let candidate: [u8] = if term.normalize && use_norm { normalized.view_of() } else { path }
-        let hit: Option<i64> = score_term(mut m, term, candidate)
+        let hit: Option<i64> = score_term(term, candidate)
         if term.negate {
             if hit.is_some() { return .None }
         } else if hit is .Some(value) {
@@ -128,34 +148,112 @@ pub fn score_candidate_query(query: CandidateQuery, mut m: fuzzy.Matcher, path: 
     .Some(score)
 }
 
-priv fn score_term(mut m: fuzzy.Matcher, term: CompiledTerm, path: [u8]) -> Option<i64> {
-    if term.kind is AtomKind.Fuzzy { return m.score_only(term.text, path) }
-    let anchor: fuzzy.Anchor = match term.kind {
-        AtomKind.Substring => fuzzy.Anchor.Exact,
-        AtomKind.Prefix => fuzzy.Anchor.Prefix,
-        AtomKind.Postfix => fuzzy.Anchor.Suffix,
-        AtomKind.Exact => fuzzy.Anchor.Whole,
-        AtomKind.Fuzzy => fuzzy.Anchor.Exact,
+priv fn lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+priv fn byte_eq(a: u8, b: u8, case_sensitive: bool) -> bool {
+    if case_sensitive { a == b } else { lower_byte(a) == lower_byte(b) }
+}
+
+priv fn is_separator(b: u8) -> bool {
+    b == '/' || b == '\\' || b == '.' || b == '_' || b == '-' || b == ' '
+}
+
+priv fn match_at(hay: [u8], at: u64, needle: str, case_sensitive: bool) -> bool {
+    if at + needle.len > hay.len { return false }
+    for i in 0..needle.len {
+        if !byte_eq(hay[at + i], needle.byte(i), case_sensitive) { return false }
     }
-    m.anchored_score(term.slot, path, anchor)
+    true
+}
+
+priv fn find_bytes(hay: [u8], needle: str, case_sensitive: bool) -> Option<u64> {
+    if needle.len == 0 { return .Some(0) }
+    if needle.len > hay.len { return .None }
+    for at in 0..(hay.len - needle.len + 1) {
+        if match_at(hay, at, needle, case_sensitive) { return .Some(at) }
+    }
+    .None
+}
+
+priv fn fuzzy_score(hay: [u8], needle: str, case_sensitive: bool) -> Option<i64> {
+    if needle.len == 0 { return .Some(0) }
+    let score: i64 = 0
+    let pos: u64 = 0
+    let prev: i64 = -2
+    let first: u64 = 0
+    for i in 0..needle.len {
+        let want: u8 = needle.byte(i)
+        let found: bool = false
+        let at: u64 = pos
+        while at < hay.len {
+            if byte_eq(hay[at], want, case_sensitive) {
+                if !found { first = at }
+                found = true
+                score += 4
+                if at == 0 || is_separator(hay[at - 1]) { score += 10 }
+                if at == 0 { score += 6 }
+                if prev >= 0 {
+                    if at.to_i64() == prev + 1 { score += 12 } else {
+                        let gap: i64 = at.to_i64() - prev - 1
+                        score -= std.num.min<i64>(gap, 8)
+                    }
+                }
+                if hay[at] == want { score += 1 }
+                prev = at.to_i64()
+                pos = at + 1
+                break
+            }
+            at += 1
+        }
+        if !found { return .None }
+    }
+    // Prefer compact matches and basename hits over long paths.
+    let span: i64 = (prev - first.to_i64() + 1) - needle.len.to_i64()
+    score -= std.num.min<i64>(span, 16)
+    let tail: u64 = hay.len - (prev.to_u64() + 1)
+    score -= std.num.min<i64>(tail.to_i64() / 8, 16)
+    .Some(score)
+}
+
+priv fn score_term(term: CompiledTerm, path: [u8]) -> Option<i64> {
+    let cs: bool = term.case_sensitive
+    match term.kind {
+        AtomKind.Fuzzy => fuzzy_score(path, term.text, cs),
+        AtomKind.Substring => {
+            if find_bytes(path, term.text, cs) is .Some(_) { .Some(1_000i64) } else { .None }
+        },
+        AtomKind.Prefix => {
+            if match_at(path, 0, term.text, cs) { .Some(1_000i64) } else { .None }
+        },
+        AtomKind.Postfix => {
+            if term.text.len > path.len { return .None }
+            let at: u64 = path.len - term.text.len
+            if match_at(path, at, term.text, cs) { .Some(1_000i64) } else { .None }
+        },
+        AtomKind.Exact => {
+            if path.len == term.text.len && match_at(path, 0, term.text, cs) { .Some(1_000i64) } else { .None }
+        },
+    }
 }
 
 /// Score descending, then source order for stdin and unsigned path bytes for walks.
 /// An actually empty query preserves source order only when every boost is zero.
-pub fn rank(paths: Paths, query: str) -> Vec<fuzzy.Ranked> {
+pub fn rank(paths: Paths, query: str) -> Vec<Ranked> {
     rank_boosted(paths, query, [])
 }
 
 /// Rank only the given candidate ids. Used by interactive query extension so
 /// a narrow result set is rescored instead of the whole tree.
-pub fn rank_boosted_ids(paths: Paths, query: str, ids: [u64], boosts: [u64]) -> Vec<fuzzy.Ranked> {
-    let out: Vec<fuzzy.Ranked> = []
+pub fn rank_boosted_ids(paths: Paths, query: str, ids: [u64], boosts: [u64]) -> Vec<Ranked> {
+    let out: Vec<Ranked> = []
     if query.len == 0 {
         for id in ids {
             let score: i64 = if id < boosts.len { boosts[id].to_i64() } else { 0 }
-            out.push(fuzzy.Ranked { index: id, score })
+            out.push(Ranked { index: id, score })
         }
-        out.sort_unstable_by(|a: fuzzy.Ranked, b: fuzzy.Ranked| -> Ordering {
+        out.sort_unstable_by(|a: Ranked, b: Ranked| -> Ordering {
             if a.score != b.score { return b.score.cmp(a.score) }
             if paths.index_tie_break() { return a.index.cmp(b.index) }
             std.bytes.cmp(paths.get(a.index), paths.get(b.index))
@@ -163,7 +261,6 @@ pub fn rank_boosted_ids(paths: Paths, query: str, ids: [u64], boosts: [u64]) -> 
         return out
     }
     let (terms, any_norm): (Vec<CompiledTerm>, bool) = compile_terms(query)
-    let m = fuzzy.Matcher.new(.Smart)
     for id in ids {
         let path: [u8] = paths.get(id)
         let normalized: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -173,7 +270,7 @@ pub fn rank_boosted_ids(paths: Paths, query: str, ids: [u64], boosts: [u64]) -> 
         let score: i64 = 0
         for term in terms {
             let candidate: [u8] = if term.normalize && use_norm { normalized.view_of() } else { path }
-            let hit: Option<i64> = score_term(mut m, term, candidate)
+            let hit: Option<i64> = score_term(term, candidate)
             if term.negate {
                 if hit.is_some() { keep = false; break }
             } else if hit is .Some(value) {
@@ -184,11 +281,11 @@ pub fn rank_boosted_ids(paths: Paths, query: str, ids: [u64], boosts: [u64]) -> 
             }
         }
         if keep {
-            if id < boosts.len { score += boosts[id].to_i64() }
-            out.push(fuzzy.Ranked { index: id, score })
+            let total: i64 = score + (if id < boosts.len { boosts[id].to_i64() } else { 0 })
+            out.push(Ranked { index: id, score: total })
         }
     }
-    out.sort_unstable_by(|a: fuzzy.Ranked, b: fuzzy.Ranked| -> Ordering {
+    out.sort_unstable_by(|a: Ranked, b: Ranked| -> Ordering {
         if a.score != b.score { return b.score.cmp(a.score) }
         if paths.index_tie_break() { return a.index.cmp(b.index) }
         std.bytes.cmp(paths.get(a.index), paths.get(b.index))
@@ -196,16 +293,16 @@ pub fn rank_boosted_ids(paths: Paths, query: str, ids: [u64], boosts: [u64]) -> 
     out
 }
 
-pub fn rank_boosted(paths: Paths, query: str, boosts: [u64]) -> Vec<fuzzy.Ranked> {
-    let out: Vec<fuzzy.Ranked> = []
+pub fn rank_boosted(paths: Paths, query: str, boosts: [u64]) -> Vec<Ranked> {
+    let out: Vec<Ranked> = []
     if query.len == 0 {
         let any_boost: bool = for boost in boosts { if boost > 0 { break true } } else { false }
         for i in 0..paths.len() {
             let score: i64 = if i < boosts.len { boosts[i].to_i64() } else { 0 }
-            out.push(fuzzy.Ranked { index: i, score })
+            out.push(Ranked { index: i, score })
         }
         if any_boost {
-            out.sort_unstable_by(|a: fuzzy.Ranked, b: fuzzy.Ranked| -> Ordering {
+            out.sort_unstable_by(|a: Ranked, b: Ranked| -> Ordering {
                 if a.score != b.score { return b.score.cmp(a.score) }
                 if paths.index_tie_break() { return a.index.cmp(b.index) }
                 std.bytes.cmp(paths.get(a.index), paths.get(b.index))
@@ -214,7 +311,6 @@ pub fn rank_boosted(paths: Paths, query: str, boosts: [u64]) -> Vec<fuzzy.Ranked
         return out
     }
     let (terms, any_norm): (Vec<CompiledTerm>, bool) = compile_terms(query)
-    let m = fuzzy.Matcher.new(.Smart)
     for i in 0..paths.len() {
         let path: [u8] = paths.get(i)
         let normalized: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -224,7 +320,7 @@ pub fn rank_boosted(paths: Paths, query: str, boosts: [u64]) -> Vec<fuzzy.Ranked
         let score: i64 = 0
         for term in terms {
             let candidate: [u8] = if term.normalize && use_norm { normalized.view_of() } else { path }
-            let hit: Option<i64> = score_term(mut m, term, candidate)
+            let hit: Option<i64> = score_term(term, candidate)
             if term.negate {
                 if hit.is_some() { keep = false; break }
             } else if hit is .Some(value) {
@@ -235,11 +331,11 @@ pub fn rank_boosted(paths: Paths, query: str, boosts: [u64]) -> Vec<fuzzy.Ranked
             }
         }
         if keep {
-            if i < boosts.len { score += boosts[i].to_i64() }
-            out.push(fuzzy.Ranked { index: i, score })
+            let total: i64 = score + (if i < boosts.len { boosts[i].to_i64() } else { 0 })
+            out.push(Ranked { index: i, score: total })
         }
     }
-    out.sort_unstable_by(|a: fuzzy.Ranked, b: fuzzy.Ranked| -> Ordering {
+    out.sort_unstable_by(|a: Ranked, b: Ranked| -> Ordering {
         if a.score != b.score { return b.score.cmp(a.score) }
         if paths.index_tie_break() { return a.index.cmp(b.index) }
         std.bytes.cmp(paths.get(a.index), paths.get(b.index))

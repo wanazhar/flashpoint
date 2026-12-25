@@ -15,7 +15,7 @@ test "no-cache and no-index bypass path cache eligibility" {
 }
 
 test "local index inside root stays fresh across loads" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, walk.DarwinBulkSys } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("fpt-index-local")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root: str = tmp.path()
@@ -29,7 +29,7 @@ test "local index inside root stays fresh across loads" {
 }
 
 test "path index round trips and caches prefixed and relative separately" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, walk.DarwinBulkSys } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("fpt-index")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let cache_tmp = std.r#test.TempDir.with_prefix("fpt-index-cache")?
@@ -53,7 +53,7 @@ test "path index round trips and caches prefixed and relative separately" {
 }
 
 test "path index invalidates when a nested directory changes" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, walk.DarwinBulkSys } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("fpt-index-deep")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let cache_tmp = std.r#test.TempDir.with_prefix("fpt-index-deep-cache")?
@@ -71,7 +71,7 @@ test "path index invalidates when a nested directory changes" {
 }
 
 test "path index invalidates when an ignore file changes" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, walk.DarwinBulkSys } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("fpt-index-ignore")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let cache_tmp = std.r#test.TempDir.with_prefix("fpt-index-ignore-cache")?

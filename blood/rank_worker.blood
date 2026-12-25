@@ -2,7 +2,7 @@
 namespace fpt
 
 pub enum RankMsg {
-    Ranked { query: str, hits: Vec<fuzzy.Ranked> },
+    Ranked { query: str, hits: Vec<Ranked> },
 }
 
 /// Keep at most one pending query. When a newer query arrives before the worker
@@ -20,7 +20,7 @@ pub fn rank_send_latest(ch: std.sync.Channel<str>, move query: str) {
 
 /// Score complete queries in the background and wake the UI for every result.
 pub fn rank_worker(paths: Paths, boosts: [u64], commands: std.sync.Channel<str>, move results: std.sync.Sink<RankMsg>, waker: terminal.Waker)
-    needs { terminal.TermWakeSys }
+
 {
     let previous_query: str = ""
     let previous_ids: Vec<u64> = []

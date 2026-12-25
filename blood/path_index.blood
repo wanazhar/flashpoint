@@ -78,7 +78,7 @@ pub fn index_path(root: std.bytes.Bytes, prefixed: bool, cache_base: str) -> str
 
 /// Build and atomically publish the index for the default walk configuration.
 pub fn build_index(root: std.bytes.Bytes, prefixed: bool, cache_base: str) -> Paths
-    needs { std.sys.Fs, std.os.Libc, walk.DarwinBulkSys }
+    needs { std.sys.Fs, std.os.Libc }
 {
     if cache_base.len == 0 { return collect(root, WalkConfig.new(), prefixed) }
     // Create an index-local `.ff` before stamping the root, so creating the directory

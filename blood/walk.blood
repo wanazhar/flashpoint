@@ -1,0 +1,287 @@
+/// Native Blood directory traversal, ignore handling, and glob matching.
+namespace walk
+
+pub enum ToolIgnore {
+    FdIgnore,
+}
+
+@derive(Copy)
+pub struct GlobOptions {
+    pub cross_separator: bool = true,
+    pub case_insensitive: bool = false,
+}
+
+pub struct RawOptions {
+    pub roots: Vec<std.bytes.Bytes> = [],
+    pub hidden: bool = false,
+    pub no_ignore: bool = false,
+    pub max_depth: Option<u64> = .None,
+    pub tool: ToolIgnore = .FdIgnore,
+}
+
+pub fn RawOptions.new(roots: Vec<std.bytes.Bytes>) -> RawOptions {
+    RawOptions { roots: roots.clone() }
+}
+
+pub struct RawEntry {
+    pub path: std.bytes.Bytes,
+    pub rel: std.bytes.Bytes,
+    pub name: std.bytes.Bytes,
+    pub kind: std.sys.FileKind,
+    pub depth: u64,
+}
+
+struct IgnoreRule {
+    pattern: str,
+    base: std.bytes.Bytes,
+    negated: bool,
+    dir_only: bool,
+}
+
+pub struct RawWalk {
+    entries: Vec<RawEntry>,
+    cursor: u64,
+    done: bool,
+}
+
+priv fn ascii_lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+priv fn bytes_eq_fold(a: [u8], b: [u8], ci: bool) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len {
+        if ci {
+            if ascii_lower(a[i]) != ascii_lower(b[i]) { return false }
+        } else if a[i] != b[i] { return false }
+    }
+    true
+}
+
+priv fn class_match(pattern: [u8], at_in: u64, c: u8, ci: bool) -> (bool, u64) {
+    let pos: u64 = at_in
+    let negate: bool = false
+    if pos < pattern.len && (pattern[pos] == '!' || pattern[pos] == '^') {
+        negate = true
+        pos += 1
+    }
+    let matched: bool = false
+    let first: bool = true
+    while pos < pattern.len {
+        let b: u8 = pattern[pos]
+        if b == ']' && !first { break }
+        let lo: u8 = if b == '\\' && pos + 1 < pattern.len { pos += 1; pattern[pos] } else { b }
+        pos += 1
+        if pos + 1 < pattern.len && pattern[pos] == '-' && pattern[pos + 1] != ']' {
+            pos += 1
+            let hi: u8 = if pattern[pos] == '\\' && pos + 1 < pattern.len { pos += 1; pattern[pos] } else { pattern[pos] }
+            pos += 1
+            if ci {
+                let lc: u8 = ascii_lower(c)
+                for code in lo..(hi + 1) {
+                    if ascii_lower(code) == lc { matched = true; break }
+                }
+            } else if c >= lo && c <= hi {
+                matched = true
+            }
+        } else if ci {
+            if ascii_lower(lo) == ascii_lower(c) { matched = true }
+        } else if lo == c {
+            matched = true
+        }
+        first = false
+    }
+    if pos < pattern.len && pattern[pos] == ']' { pos += 1 }
+    (if negate { !matched } else { matched }, pos)
+}
+
+priv fn glob_rec(pattern: [u8], pi: u64, text: [u8], ti: u64, cross: bool, ci: bool) -> bool {
+    if pi >= pattern.len { return ti >= text.len }
+    let p: u8 = pattern[pi]
+    if p == '*' {
+        let next: u64 = pi + 1
+        while next < pattern.len && pattern[next] == '*' { next += 1 }
+        if next >= pattern.len { return true }
+        let i: u64 = ti
+        while i <= text.len {
+            if glob_rec(pattern, next, text, i, cross, ci) { return true }
+            if i >= text.len { break }
+            if !cross && text[i] == '/' { break }
+            i += 1
+        }
+        return false
+    }
+    if ti >= text.len { return false }
+    if p == '?' {
+        if !cross && text[ti] == '/' { return false }
+        return glob_rec(pattern, pi + 1, text, ti + 1, cross, ci)
+    }
+    if p == '[' {
+        let (ok, after) = class_match(pattern, pi + 1, text[ti], ci)
+        if !ok { return false }
+        return glob_rec(pattern, after, text, ti + 1, cross, ci)
+    }
+    if p == '\\' && pi + 1 < pattern.len {
+        return bytes_eq_fold(pattern[pi + 1..pi + 2], text[ti..ti + 1], ci)
+            && glob_rec(pattern, pi + 2, text, ti + 1, cross, ci)
+    }
+    if !bytes_eq_fold(pattern[pi..pi + 1], text[ti..ti + 1], ci) { return false }
+    glob_rec(pattern, pi + 1, text, ti + 1, cross, ci)
+}
+
+/// Match a glob pattern against raw candidate bytes.
+pub fn glob_at_bytes_with(pattern: str, candidate: [u8], opts: GlobOptions) -> bool {
+    let pat_owned = std.bytes.Bytes.from_vec(std.bytes.of_str(pattern))
+    let pat: [u8] = pat_owned.view_of()
+    let p: [u8] = pat
+    if glob_rec(p, 0, candidate, 0, opts.cross_separator, opts.case_insensitive) { return true }
+    // Without a separator, globset tries the basename as well.
+    let has_sep: bool = for b in p { if b == '/' { break true } } else { false }
+    if !has_sep {
+        let base: u64 = 0
+        for i in 0..candidate.len { if candidate[i] == '/' { base = i + 1 } }
+        if base > 0 {
+            return glob_rec(p, 0, candidate[base..candidate.len], 0, opts.cross_separator, opts.case_insensitive)
+        }
+    }
+    false
+}
+
+pub fn raw_root_stat(path: [u8]) -> std.sys.Stat needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.stat_os(std.path.OsPath.from_bytes(path))?
+}
+
+priv fn join_bytes(a: [u8], b: [u8]) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(a.len + b.len + 1)
+    out.push_bytes(a)
+    if a.len > 0 && a[a.len - 1] != '/' { out.push_byte('/') }
+    out.push_bytes(b)
+    out
+}
+
+priv fn rel_from_root(base: [u8], abs: [u8]) -> std.bytes.Bytes {
+    if base.len == 0 { return std.bytes.Bytes.from_vec(abs.to_vec()) }
+    if abs.len > base.len && std.bytes.eq(abs[0..base.len], base) {
+        let at: u64 = base.len
+        if at < abs.len && abs[at] == '/' { at += 1 }
+        return std.bytes.Bytes.from_vec(abs[at..abs.len].to_vec())
+    }
+    std.bytes.Bytes.from_vec(abs.to_vec())
+}
+
+priv fn pattern_has_slash(p: str) -> bool {
+    for i in 0..p.len { if p.byte(i) == '/' { break true } } else { false }
+}
+
+priv fn rule_matches(rule: IgnoreRule, rel: [u8], name: [u8], is_dir: bool) -> bool {
+    if rule.dir_only && !is_dir { return false }
+    let opts = GlobOptions { cross_separator: true, case_insensitive: false }
+    let target: [u8] = if rule.base.len() > 0 {
+        if rel.len <= rule.base.len() { return false }
+        rel[rule.base.len()..rel.len]
+    } else { rel }
+    let target: [u8] = if target.len > 0 && target[0] == '/' { target[1..target.len] } else { target }
+    let has_slash: bool = pattern_has_slash(rule.pattern)
+    if has_slash {
+        glob_at_bytes_with(rule.pattern, target, opts)
+    } else {
+        glob_at_bytes_with(rule.pattern, name, opts)
+            || glob_at_bytes_with(rule.pattern, target, opts)
+    }
+}
+
+priv fn ignored(rules: [IgnoreRule], rel: [u8], name: [u8], is_dir: bool) -> bool {
+    let result: bool = false
+    for rule in rules {
+        if rule_matches(rule, rel, name, is_dir) { result = !rule.negated }
+    }
+    result
+}
+
+priv fn load_rules(dir: str, base: [u8], seed: Vec<IgnoreRule>) -> Vec<IgnoreRule> needs { std.sys.Fs } {
+    let rules: Vec<IgnoreRule> = seed.clone()
+    for file in [".gitignore", ".ignore"] {
+        let path: str = std.path.join(dir, file)
+        let text: str = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => continue, std.Malformed { .. } => continue }
+        for raw_line in text.split("\n") {
+            let line: str = raw_line.trim_end()
+            if line.len == 0 || line.starts_with("#") { continue }
+            let pattern: str = line
+            let negated: bool = pattern.starts_with("!")
+            if negated { pattern = pattern[1..pattern.len].clone() }
+            let dir_only: bool = pattern.ends_with("/")
+            if dir_only { pattern = pattern[0..pattern.len - 1].clone() }
+            if pattern.len == 0 { continue }
+            rules.push(IgnoreRule {
+                pattern: pattern.clone(),
+                base: std.bytes.Bytes.from_vec(base.to_vec()),
+                negated,
+                dir_only,
+            })
+        }
+    }
+    rules
+}
+
+priv fn walk_root(root: std.bytes.Bytes, hidden: bool, no_ignore: bool, max_depth: Option<u64>, mut out: Vec<RawEntry>) needs { std.sys.Fs } {
+    let root_str: str = std.text.from_utf8_lossy(root.view_of())
+    let initial_rules: Vec<IgnoreRule> = if no_ignore { Vec.with_capacity(0) } else { load_rules(root_str, b"", []) }
+    scan_dir(root, std.bytes.Bytes.new(), 0u64, hidden, no_ignore, max_depth, initial_rules, mut out)
+}
+
+priv fn scan_dir(abs: std.bytes.Bytes, rel: std.bytes.Bytes, depth: u64, hidden: bool, no_ignore: bool, max_depth: Option<u64>, rules: Vec<IgnoreRule>, mut out: Vec<RawEntry>) needs { std.sys.Fs } {
+    if max_depth is .Some(md) && depth >= md { return }
+    let dir_str: str = std.text.from_utf8_lossy(abs.view_of())
+    let entries = std.sys.Fs.list(dir_str) catch { std.sys.IoError { .. } => return }
+    let local_rules: Vec<IgnoreRule> = if no_ignore { rules.clone() } else { load_rules(dir_str, rel.view_of(), rules.clone()) }
+    for entry in entries {
+        let name_owned = std.bytes.Bytes.from_vec(std.bytes.of_str(entry.name))
+        let name_bytes: [u8] = name_owned.view_of()
+        if entry.name == "." || entry.name == ".." { continue }
+        if entry.name == ".git" { continue }
+        if !hidden && name_bytes.len > 0 && name_bytes[0] == '.' { continue }
+        let child_abs: std.bytes.Bytes = join_bytes(abs.view_of(), name_bytes)
+        let child_rel: std.bytes.Bytes = if rel.len() == 0 {
+            std.bytes.Bytes.from_vec(name_bytes.to_vec())
+        } else {
+            let joined = std.bytes.Bytes.with_capacity(rel.len() + name_bytes.len + 1)
+            joined.push_bytes(rel.view_of())
+            joined.push_byte('/')
+            joined.push_bytes(name_bytes)
+            joined
+        }
+        let is_dir: bool = entry.kind is std.sys.FileKind.Dir
+        if ignored(local_rules, child_rel.view_of(), name_bytes, is_dir) { continue }
+        out.push(RawEntry {
+            path: child_abs.clone(),
+            rel: child_rel.clone(),
+            name: std.bytes.Bytes.from_vec(name_bytes.to_vec()),
+            kind: entry.kind,
+            depth: depth + 1,
+        })
+        if is_dir {
+            scan_dir(child_abs, child_rel, depth + 1, hidden, no_ignore, max_depth, local_rules, mut out)
+        }
+    }
+}
+
+pub fn RawWalk.new(opts: RawOptions) -> RawWalk needs { std.sys.Fs } {
+    let out: Vec<RawEntry> = []
+    for root in opts.roots {
+        walk_root(root, opts.hidden, opts.no_ignore, opts.max_depth, mut out)
+    }
+    RawWalk { entries: out, cursor: 0, done: false }
+}
+
+pub fn RawWalk.next(mut w: RawWalk) -> Option<RawEntry> {
+    if w.cursor >= w.entries.len() { return .None }
+    let at: u64 = w.cursor
+    w.cursor += 1
+    .Some(RawEntry {
+        path: w.entries[at].path.clone(),
+        rel: w.entries[at].rel.clone(),
+        name: w.entries[at].name.clone(),
+        kind: w.entries[at].kind,
+        depth: w.entries[at].depth,
+    })
+}

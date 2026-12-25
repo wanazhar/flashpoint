@@ -11,7 +11,7 @@ blood check
 blood lint
 ```
 
-The package pins `fuzzy`, `walk`, `regex`, and `bgrep` to exact revisions in `package.lock`. Development currently uses the sibling `/home/ubuntu/work/blood` checkout and requires `BLOOD_PKG_ALLOW_LOCAL=1` for local dependency verification. Release packaging and portable binary distributions are intentionally deferred.
+The package has no external Blood dependencies. Matcher, traversal, glob filtering, content search, terminal rendering, and the interactive loop are implemented locally in pure Blood under this directory. Release packaging and portable binary distributions are intentionally deferred.
 
 ## Implemented
 
@@ -26,7 +26,7 @@ fpt --files [ROOT]
 fpt --stdin --filter PATTERN
 ```
 
-Content search uses Blood's `bgrep` engine as a commit-pinned library. It supports literal and regex search, common context/count/inversion/replacement modes, NUL and JSON output, binary input, and the rest of `bgrep`'s documented ripgrep-compatible surface. Traversal and rendering are deterministic, so the differential harness compares unordered records against parallel `rg`. Its file-identity content cache is enabled by default. On the full Blood checkout, a rare literal query measured 16.3 ms cached, 75.8 ms uncached, and 93.6 ms with `rg`.
+Content search is implemented natively in `grep.blood` with a local byte regex engine. It supports literal and regex search, word/ignore-case matching, context, counts, inversion, replacement, only-matching, vimgrep, NUL and JSON output, binary handling, and hidden/ignore traversal. Traversal and rendering are deterministic, so the differential harness compares unordered records against parallel `rg`.
 
 Also implemented:
 
@@ -36,7 +36,7 @@ Also implemented:
 - Empty-query passthrough and source-dependent tie-breaking.
 - `-H`/`--hidden`, `-I`/`--no-ignore`, `-d`/`--max-depth`, `-t`/`--type` (`file`, `dir`, `symlink`, `executable`, `empty`), `-L`/`--follow` (loop-safe symlink following), `-e`/`--extension`, `-E`/`--exclude`, `-g`/`--glob`, `--iglob`/`--glob-case-insensitive`, `--and-glob`, and `--no-glob`.
 - Time-budgeted fuzzy content search (`--fuzzy-grep`) with multi-term, syntax-aware, normalization-aware scoring, raw `path:line:text` output, binary skipping, and index-backed file candidates.
-- Resident Unix-socket daemon (`--serve`) serving ranked paths from a validated snapshot index, proactively refreshed by a filesystem watcher with automatic client fallback.
+- Resident Unix-socket daemon (`--serve`) serving ranked paths from a validated snapshot index, refreshed on directory-timestamp validation with automatic client fallback.
 - Persistent path index with `--index`/`--refresh`, `--forget`, `--info`, `--no-index`, and `--index-local` (`FPT_INDEX_LOCAL`); automatically used by default-config search and the interactive picker when fresh.
 - `-0`/`--null`, `--json-lines`, `--no-cache`, `--help`, and `--version`.
 - Git status annotations from one raw-byte `git status --porcelain=v1 -z` subprocess per search (`M`, `S`, `MS`, `D`, `R`, `C`, `?`, `I`, `U`, `T`).
@@ -88,7 +88,7 @@ The memory-mapped path index, content index, and full editor integration have no
 
 - `paths.blood`: raw byte arena and stable candidate IDs.
 - `matcher.blood`: query atom parsing and general fuzzy ranking.
-- `grep.blood`: raw-argument translation and `bgrep` library integration.
+- `grep.blood`: native ripgrep-compatible content search and local regex matching.
 - `fuzzy_grep.blood`: timed fuzzy line scanning and raw output.
 - `flat_filter.blood`: arena-free flat scanning, greedy ranking, and parallel chunks.
 - `filter_cache.blood`: content- and file-identity-addressed warm caching.

@@ -154,7 +154,7 @@ priv fn included(candidate: [u8], name: [u8], patterns: [str], ignore_case: bool
 }
 
 priv fn walk_into(root: std.bytes.Bytes, prefix_rel: std.bytes.Bytes, depth_base: u64, config: WalkConfig, prefixed: bool, mut visited: Map<str, bool>, mut paths: Paths)
-    needs { std.sys.Fs, std.os.Libc, walk.DarwinBulkSys }
+    needs { std.sys.Fs, std.os.Libc }
 {
     let remaining: Option<u64> = match config.max_depth {
         .Some(md) => if md <= depth_base { return } else { .Some(md - depth_base) },
@@ -222,7 +222,7 @@ priv fn walk_into(root: std.bytes.Bytes, prefix_rel: std.bytes.Bytes, depth_base
 /// Collect files. Explicit-root listings match and emit the prefixed path;
 /// ordinary searches match and emit root-relative paths.
 pub fn collect(root: std.bytes.Bytes, config: WalkConfig, prefixed: bool) -> Paths
-    needs { std.sys.Fs, std.os.Libc, walk.DarwinBulkSys }
+    needs { std.sys.Fs, std.os.Libc }
 {
     let paths = Paths.new()
     let visited: Map<str, bool> = Map.new()

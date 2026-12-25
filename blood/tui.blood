@@ -1,0 +1,39 @@
+/// Small local TUI compatibility types used by the picker.
+namespace tui
+
+@derive(std.Eq, Show, Copy)
+pub enum Action {
+    None,
+    Redraw,
+    Quit,
+}
+
+@derive(Copy)
+pub struct KeyEvent {
+    pub code: u32,
+    pub mods: u8 = 0,
+    pub kind: u8 = 0,
+}
+
+pub struct TestRuntime {
+    pub grid: terminal.Grid,
+    dirty: bool,
+}
+
+pub fn TestRuntime.mark_dirty(mut r: TestRuntime) { r.dirty = true }
+
+pub struct TestApp {
+    pub rt: TestRuntime,
+}
+
+pub fn TestApp.new(cols: u64, rows: u64) -> TestApp {
+    TestApp { rt: TestRuntime { grid: terminal.Grid.new(cols, rows), dirty: false } }
+}
+
+pub fn TestApp.contains(app: TestApp, needle: str) -> bool {
+    terminal.Grid.render(app.rt.grid).contains(needle)
+}
+
+pub fn TestApp.text(app: TestApp) -> str {
+    terminal.Grid.render(app.rt.grid)
+}

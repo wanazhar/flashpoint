@@ -4,9 +4,9 @@ test "daemon path frame round trips raw records" {
     let paths = Paths.new()
     let _ = paths.push(b"src/a-\xff.rs")
     let _ = paths.push(b"with space/file.rs")
-    let hits: Vec<fuzzy.Ranked> = [
-        fuzzy.Ranked { index: 1, score: 2 },
-        fuzzy.Ranked { index: 0, score: 1 },
+    let hits: Vec<Ranked> = [
+        Ranked { index: 1, score: 2 },
+        Ranked { index: 0, score: 1 },
     ]
     let frame = daemon_encode_paths(paths, hits.view_of())
     let decoded = daemon_decode_paths(frame.view_of())

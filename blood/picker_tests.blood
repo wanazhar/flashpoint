@@ -216,7 +216,7 @@ test "picker help and preview shortcuts keep p as query text" {
 test "picker mouse click selects and wheel scrolls" {
     let picker = PickerState.new(move picker_paths(["first", "second", "third", "fourth"]))
     picker.show_preview = false
-    let app: tui.TestApp<u8> = tui.TestApp.new<u8>(64, 20)
+    let app: tui.TestApp = tui.TestApp.new(64, 20)
     picker_paint_grid(mut app.rt.grid, mut picker)
     let click = terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 2, row: 3, mods: 0 }
     assert picker.handle_event(click) == tui.Action.Redraw
@@ -233,7 +233,7 @@ test "picker TestApp renders query counts selected and checked rows" {
     let picker = PickerState.new(move picker_paths(["alpha", "beta"]))
     let _ = picker.handle_key(picker_key(terminal.KEY_TAB))
     let _ = picker.handle_key(picker_key(terminal.KEY_UP))
-    let app: tui.TestApp<u8> = tui.TestApp.new<u8>(64, 20)
+    let app: tui.TestApp = tui.TestApp.new(64, 20)
     picker_paint_grid(mut app.rt.grid, mut picker)
     assert app.contains("Query:")
     assert app.contains("2/2 matches")
@@ -247,7 +247,7 @@ test "picker TestApp renders query counts selected and checked rows" {
 
 test "picker TestApp redraws the updated query" {
     let picker = PickerState.new(move picker_paths(["alpha", "beta"]))
-    let app: tui.TestApp<u8> = tui.TestApp.new<u8>(64, 16)
+    let app: tui.TestApp = tui.TestApp.new(64, 16)
     picker_paint_grid(mut app.rt.grid, mut picker)
     assert app.contains("Query:")
     let _ = picker.handle_key(picker_key('a'))
@@ -262,7 +262,7 @@ test "picker TestApp renders help and selected-path preview" {
     let picker = PickerState.new(move picker_paths(["alpha", "beta"]))
     let _ = picker.handle_key(picker_key(terminal.KEY_F1 + 1))
     let _ = picker.handle_key(picker_key(terminal.KEY_F1 + 2))
-    let app: tui.TestApp<u8> = tui.TestApp.new<u8>(72, 20)
+    let app: tui.TestApp = tui.TestApp.new(72, 20)
     picker_paint_grid(mut app.rt.grid, mut picker)
     assert app.contains("Help")
     assert app.contains("Backspace deletes one scalar")
@@ -293,7 +293,7 @@ test "picker refreshes file preview content only for the selected path" {
         let path = std.bytes.Bytes.from_vec(std.bytes.of_str("/main.txt"))
         let text = load_preview_text(path.view_of())
         PickerState.apply_preview(mut picker, path, text)
-        let app: tui.TestApp<u8> = tui.TestApp.new<u8>(64, 16)
+        let app: tui.TestApp = tui.TestApp.new(64, 16)
         picker_paint_grid(mut app.rt.grid, mut picker)
         assert app.contains("fn main()")
     }
@@ -304,7 +304,7 @@ test "picker TestApp sanitizes raw paths before display" {
     let _ = paths.push(b"bad\x1b[31m\n\\\xff")
     let picker = PickerState.new(move paths)
     let _ = picker.handle_key(picker_key(terminal.KEY_F1 + 2))
-    let app: tui.TestApp<u8> = tui.TestApp.new<u8>(64, 16)
+    let app: tui.TestApp = tui.TestApp.new(64, 16)
     picker_paint_grid(mut app.rt.grid, mut picker)
     let text = app.text()
     assert !text.contains("\u{1b}")
