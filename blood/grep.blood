@@ -241,7 +241,7 @@ pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
         for lit in re.literals {
             let bl = content_pattern_bloom(lit)
             let sparse: Vec<(u64, u64)> = []
-            for w in 0..64u64 { if bl[w] != 0u64 { sparse.push((w, bl[w])) } }
+            for w in 0..128u64 { if bl[w] != 0u64 { sparse.push((w, bl[w])) } }
             want_sparse.push(sparse)
         }
     }
