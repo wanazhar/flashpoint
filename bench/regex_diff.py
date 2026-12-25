@@ -67,6 +67,19 @@ def run(binary, seed, cases, root):
                 raise AssertionError((seed, "unicode", args, expected[0], actual[0],
                                       expected[1][:200], actual[1][:200]))
 
+    for pattern, replacement in [
+        ("(a|b)(b)", "$2-$1"),
+        ("((a)|(b))(b)", "[$1][$2][$3][$4]"),
+        ("(a)(b)?", "$1:$2"),
+        ("[ab]+", "$0!"),
+    ]:
+        args = ["-r", replacement, pattern, "input"]
+        expected = result(["rg", "--no-config"])
+        actual = result([binary, "--grep", "--no-cache"])
+        if expected != actual:
+            raise AssertionError((seed, "replace", args, expected[0], actual[0],
+                                  expected[1][:200], actual[1][:200]))
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
