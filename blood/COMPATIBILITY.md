@@ -24,10 +24,9 @@
 - Unescaped parentheses group subexpressions and scope alternation. Greedy
   `*`, `+`, `?`, exact `{n}`, bounded `{m,n}`, and open-ended `{m,}` repeats
   apply to atoms or parenthesized groups.
-- `\p{L}` and `\p{N}` decode UTF-8 scalar values and use Unicode alphabetic
-  and numeric classes. Malformed UTF-8 bytes do not match them. `\w`, `\b`,
-  and `-w` remain byte-oriented and treat every byte at or above `0x80` as a
-  word byte.
+- `\p{L}`, `\p{N}`, `\w`, `\b`, and `-w` decode UTF-8 scalar values and use
+  Unicode alphabetic and numeric classes, with ASCII `_` also a word character.
+  Malformed UTF-8 bytes remain word bytes for boundaries but do not match `\p{L}`, `\p{N}`, or `\w`.
 - Parenthesized groups capture numbered spans for `$N` replacement. Lookarounds,
   backreferences, named groups, and other PCRE2 features are not implemented.
 

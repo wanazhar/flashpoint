@@ -58,8 +58,8 @@ def run(binary, seed, cases, root):
             if expected != actual:
                 raise AssertionError((seed, "grouped", args, expected[0], actual[0],
                                       expected[1][:200], actual[1][:200]))
-    for pattern in [r"\p{L}+", r"\p{N}+", r"^\p{L}+$"]:
-        for flags in [[], ["-o"], ["-n"]]:
+    for pattern in [r"\p{L}+", r"\p{N}+", r"^\p{L}+$", r"\w+", r"\b\w+\b", "café"]:
+        for flags in [[], ["-o"], ["-n"], ["-o", "-w"]]:
             args = [*flags, pattern, "unicode"]
             expected = result(["rg", "--no-config"])
             actual = result([binary, "--grep", "--no-cache"])
