@@ -18,4 +18,5 @@ python3 bench/regex_limits.py --blood blood/fpt
 python3 bench/pcre_diff.py --blood blood/fpt
 python3 bench/git_status.py --blood blood/fpt
 python3 bench/mcp_smoke.py --blood blood/fpt
+python3 bench/mcp_protocol.py --blood blood/fpt
 python3 bench/daemon_stress.py --blood blood/fpt --rounds 4
