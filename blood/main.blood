@@ -19,6 +19,9 @@ pub enum RunMode {
     Filter { query: str },
     Search { query: str },
     Completions { shell: str },
+    Index,
+    Forget,
+    Stats,
 }
 
 pub struct Options {
@@ -30,6 +33,7 @@ pub struct Options {
     null: bool = false,
     json_lines: bool = false,
     no_cache: bool = false,
+    no_index: bool = false,
     git_status: bool = false,
 }
 
@@ -52,7 +56,10 @@ priv struct Cli {
     @cli.Command(value_name: "GLOB", help: "add an exclusion glob (repeatable)") no_glob: Vec<str>,
     @cli.Command(short: "0", alias: "null-data", help: "terminate output paths with NUL") null: bool,
     @cli.Command(help: "emit path results as JSON lines") json_lines: bool,
-    @cli.Command(help: "disable the warm filter-result cache") no_cache: bool,
+    @cli.Command(help: "disable result and path caches") no_cache: bool,
+    @cli.Command(alias: "refresh", help: "build or refresh the path index for ROOT (default: .)") index: bool,
+    @cli.Command(help: "delete the path index for ROOT (default: .)") forget: bool,
+    @cli.Command(alias: "index-stats", help: "show path index freshness and size for ROOT") info: bool,
     @cli.Command(help: "annotate path results with git state") git_status: bool,
     @cli.Command(positional: true, value_name: "ARG", help: "PATTERN for search, or ROOT for --list") args: Vec<cli.RawOperand>,
 }
@@ -93,8 +100,9 @@ pub fn parse_args_bytes(raw_args: [std.bytes.Bytes]) -> Options fails { Fault } 
             .Error { .. } => Fault.Usage { message },
         },
     }
-    if c.list && c.filter.is_some() {
-        fail Fault.Usage { message: "fpt: --list and --filter cannot be used together" }
+    let mode_flags: u64 = (if c.list { 1 } else { 0 }) + (if c.filter.is_some() { 1 } else { 0 }) + (if c.completions.is_some() { 1 } else { 0 }) + (if c.index { 1 } else { 0 }) + (if c.forget { 1 } else { 0 }) + (if c.info { 1 } else { 0 })
+    if mode_flags > 1 {
+        fail Fault.Usage { message: "fpt: choose only one mode (--list, --filter, --completions, --index, --forget, or --info)" }
     }
     if c.args.len() > 1 {
         fail Fault.Usage { message: "fpt: expected at most one PATTERN or ROOT" }
@@ -112,6 +120,7 @@ pub fn parse_args_bytes(raw_args: [std.bytes.Bytes]) -> Options fails { Fault } 
     o.null = c.null
     o.json_lines = c.json_lines
     o.no_cache = c.no_cache
+    o.no_index = c.no_index
     o.git_status = c.git_status
     o.walk.hidden = c.hidden
     o.walk.no_ignore = c.no_ignore
@@ -146,7 +155,16 @@ pub fn parse_args_bytes(raw_args: [std.bytes.Bytes]) -> Options fails { Fault } 
         o.walk.includes.push(pattern.clone())
     }
 
-    if c.completions is .Some(shell) {
+    if c.index {
+        o.mode = .Index
+        if c.args.len() == 1 { o.root = std.bytes.Bytes.from_vec(c.args[0].path.view_of().to_vec()); o.root_given = true }
+    } else if c.forget {
+        o.mode = .Forget
+        if c.args.len() == 1 { o.root = std.bytes.Bytes.from_vec(c.args[0].path.view_of().to_vec()); o.root_given = true }
+    } else if c.info {
+        o.mode = .Stats
+        if c.args.len() == 1 { o.root = std.bytes.Bytes.from_vec(c.args[0].path.view_of().to_vec()); o.root_given = true }
+    } else if c.completions is .Some(shell) {
         o.mode = .Completions { shell }
     } else if c.list {
         o.mode = .List
@@ -260,8 +278,32 @@ priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
             out.push_bytes(render_all(paths, opts.json_lines, opts.null).view_of())
             0
         },
+        RunMode.Index => {
+            let _ = build_index(opts.root, false, index_cache_base())
+            0
+        },
+        RunMode.Forget => {
+            let _ = forget_index(opts.root, false, index_cache_base())
+            0
+        },
+        RunMode.Stats => {
+            if index_info(opts.root, false, index_cache_base()) is .Some(info) {
+                out.push_str(if info.fresh { "fresh" } else { "stale" })
+                out.push_str(" paths=${info.paths} bytes=${info.bytes}\n")
+            } else {
+                out.push_str("missing\n")
+            }
+            0
+        },
         RunMode.Search { query } => {
-            let paths = collect(opts.root, opts.walk, false)
+            let paths: Paths = if !opts.no_index && opts.walk.is_default() {
+                match load_index(opts.root, false, index_cache_base()) {
+                    .Some(indexed) => indexed,
+                    .None => collect(opts.root, opts.walk, false),
+                }
+            } else {
+                collect(opts.root, opts.walk, false)
+            }
             let frecency = FrecencyStore.load_for(opts.root)
             let hits = rank_boosted(paths, query, frecency.boosts(paths))
             let found: bool = hits.len() > 0

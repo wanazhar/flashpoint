@@ -48,7 +48,15 @@ pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
         walk.DarwinBulkSys, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     }
 {
-    let state = PickerState.collect(opts.root, opts.walk, false)
+    let paths: Paths = if !opts.no_index && opts.walk.is_default() {
+        match load_index(opts.root, false, index_cache_base()) {
+            .Some(indexed) => indexed,
+            .None => collect(opts.root, opts.walk, false),
+        }
+    } else {
+        collect(opts.root, opts.walk, false)
+    }
+    let state = PickerState.new(move paths)
     state.show_preview = true
     let config = tui.RunConfig { title: "fpt", probes: false }
     let rt = tui.Runtime.new<RankMsg>(100, 30, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)

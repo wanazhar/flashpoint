@@ -22,6 +22,14 @@ pub struct WalkConfig {
 
 pub fn WalkConfig.new() -> WalkConfig { WalkConfig {} }
 
+/// True when traversal and filters are the plain default, so a path index built
+/// under it has the same candidate set as a fresh walk.
+pub fn WalkConfig.is_default(c: WalkConfig) -> bool {
+    !c.hidden && !c.no_ignore && c.max_depth is .None
+        && c.extensions.len() == 0 && c.excludes.len() == 0 && c.includes.len() == 0
+        && c.file_type is .None
+}
+
 pub fn file_type_of(text: str) -> Option<FileType> {
     let lowered: str = std.text.ascii_lower_str(text)
     if lowered == "f" || lowered == "file" { return .Some(.File) }

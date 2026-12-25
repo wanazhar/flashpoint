@@ -1,0 +1,67 @@
+namespace fpt
+
+priv fn index_raw(root: str) -> std.bytes.Bytes {
+    std.bytes.Bytes.from_vec(std.bytes.of_str(root))
+}
+
+test "path index round trips and caches prefixed and relative separately" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, walk.DarwinBulkSys } {
+        let tmp = std.r#test.TempDir.with_prefix("fpt-index")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let cache_tmp = std.r#test.TempDir.with_prefix("fpt-index-cache")?
+        defer std.r#test.TempDir.close_quiet(move cache_tmp)
+        let root: str = tmp.path()
+        std.sys.Fs.make_dir_all(std.path.join(root, "sub"))?
+        std.sys.Fs.write(std.path.join(root, "a.rs"), b"x")?
+        std.sys.Fs.write(std.path.join(root, "sub/b.rs"), b"x")?
+        let cache: str = cache_tmp.path()
+        let raw: std.bytes.Bytes = index_raw(root)
+        let built = build_index(raw, false, cache)
+        assert built.len() == 2
+        let loaded = load_index(raw, false, cache)
+        let .Some(paths) = loaded else {
+            assert false
+            return
+        }
+        assert paths.len() == 2
+        assert load_index(raw, true, cache) is .None
+    }
+}
+
+test "path index invalidates when a nested directory changes" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, walk.DarwinBulkSys } {
+        let tmp = std.r#test.TempDir.with_prefix("fpt-index-deep")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let cache_tmp = std.r#test.TempDir.with_prefix("fpt-index-deep-cache")?
+        defer std.r#test.TempDir.close_quiet(move cache_tmp)
+        let root: str = tmp.path()
+        std.sys.Fs.make_dir_all(std.path.join(root, "sub"))?
+        std.sys.Fs.write(std.path.join(root, "sub/a.rs"), b"x")?
+        let cache: str = cache_tmp.path()
+        let raw: std.bytes.Bytes = index_raw(root)
+        let _ = build_index(raw, false, cache)
+        assert load_index(raw, false, cache) is .Some(_)
+        std.sys.Fs.write(std.path.join(root, "sub/b.rs"), b"x")?
+        assert load_index(raw, false, cache) is .None
+    }
+}
+
+test "path index invalidates when an ignore file changes" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, walk.DarwinBulkSys } {
+        let tmp = std.r#test.TempDir.with_prefix("fpt-index-ignore")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let cache_tmp = std.r#test.TempDir.with_prefix("fpt-index-ignore-cache")?
+        defer std.r#test.TempDir.close_quiet(move cache_tmp)
+        let root: str = tmp.path()
+        std.sys.Fs.write(std.path.join(root, ".ignore"), b"*.log\n")?
+        std.sys.Fs.write(std.path.join(root, "keep.rs"), b"x")?
+        std.sys.Fs.write(std.path.join(root, "skip.log"), b"x")?
+        let cache: str = cache_tmp.path()
+        let raw: std.bytes.Bytes = index_raw(root)
+        let built = build_index(raw, false, cache)
+        assert built.len() == 1
+        assert load_index(raw, false, cache) is .Some(_)
+        std.sys.Fs.write(std.path.join(root, ".ignore"), b"*.rs\n")?
+        assert load_index(raw, false, cache) is .None
+    }
+}

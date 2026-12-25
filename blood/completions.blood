@@ -8,11 +8,11 @@ priv const BASH_COMPLETION: str = "_fpt() {
     prev=\"$${COMP_WORDS[COMP_CWORD-1]}\"
     case \"$$prev\" in
         --completions) COMPREPLY=( $(compgen -W \"bash zsh fish\" -- \"$$cur\") ); return ;;
-        --filter|--grep|--max-depth|--extension|--exclude|--glob|--and-glob|--no-glob) return ;;
-        -d|-e|-E|-g) return ;;
+        --filter|--grep|--max-depth|--type|--extension|--exclude|--glob|--and-glob|--no-glob) return ;;
+        -d|-t|-e|-E|-g) return ;;
     esac
     if [[ \"$$cur\" == -* ]]; then
-        COMPREPLY=( $(compgen -W \"--help --version --list --files --filter --grep --stdin --no-index --no-cache --hidden --no-ignore --max-depth --extension --exclude --glob --and-glob --no-glob --null --json-lines --completions -H -I -0 -d -e -E -g\" -- \"$$cur\") )
+        COMPREPLY=( $(compgen -W \"--help --version --list --files --filter --grep --stdin --no-index --no-cache --index --refresh --forget --info --git-status --hidden --no-ignore --max-depth --type --extension --exclude --glob --and-glob --no-glob --null --json-lines --completions -H -I -0 -d -t -e -E -g\" -- \"$$cur\") )
         return
     fi
     COMPREPLY=( $(compgen -f \"$$cur\") $(compgen -d \"$$cur\") )
@@ -21,7 +21,7 @@ complete -F _fpt fpt
 "
 
 priv const ZSH_COMPLETION: str = "#compdef fpt
-_arguments -S '(-h --help)'{-h,--help}'[print help]' '(-V --version)'{-V,--version}'[print version]' '--list[list files under a root]:root:_files -/' '--files[alias for --list]:root:_files -/' '--filter[fuzzy filter]:pattern:' '--grep[search file contents]:pattern:' '--stdin[read candidates from stdin]' '--no-index[always walk the filesystem]' '--no-cache[disable result caches]' '(-H --hidden)'{-H,--hidden}'[include hidden files]' '(-I --no-ignore)'{-I,--no-ignore}'[ignore ignore files]' '(-d --max-depth)'{-d,--max-depth}'[maximum depth]:depth:' '(-e --extension)'{-e,--extension}'[extension]:extension:' '(-E --exclude)'{-E,--exclude}'[exclusion glob]:glob:' '(-g --glob)'{-g,--glob}'[inclusion glob]:glob:' '--and-glob[additional inclusion glob]:glob:' '--no-glob[additional exclusion glob]:glob:' '(-0 --null)'{-0,--null}'[NUL-separated output]' '--json-lines[JSON lines output]' '--completions[print shell completions]:shell:(bash zsh fish)' '*::path:_files'
+_arguments -S '(-h --help)'{-h,--help}'[print help]' '(-V --version)'{-V,--version}'[print version]' '--list[list files under a root]:root:_files -/' '--files[alias for --list]:root:_files -/' '--filter[fuzzy filter]:pattern:' '--grep[search file contents]:pattern:' '--stdin[read candidates from stdin]' '--no-index[always walk the filesystem]' '--no-cache[disable result caches]' '--index[build or refresh the path index]:root:_files -/' '--refresh[rebuild the path index]:root:_files -/' '--forget[delete the path index]:root:_files -/' '--info[show path index freshness]:root:_files -/' '(-H --hidden)'{-H,--hidden}'[include hidden files]' '(-I --no-ignore)'{-I,--no-ignore}'[ignore ignore files]' '(-d --max-depth)'{-d,--max-depth}'[maximum depth]:depth:' '(-t --type)'{-t,--type}'[file type]:type:(file dir symlink executable empty)' '(-e --extension)'{-e,--extension}'[extension]:extension:' '(-E --exclude)'{-E,--exclude}'[exclusion glob]:glob:' '(-g --glob)'{-g,--glob}'[inclusion glob]:glob:' '--and-glob[additional inclusion glob]:glob:' '--no-glob[additional exclusion glob]:glob:' '(-0 --null)'{-0,--null}'[NUL-separated output]' '--json-lines[JSON lines output]' '--completions[print shell completions]:shell:(bash zsh fish)' '*::path:_files'
 "
 
 priv const FISH_COMPLETION: str = "complete -c fpt -s h -l help -d 'print help'
@@ -33,9 +33,15 @@ complete -c fpt -l grep -d 'search file contents'
 complete -c fpt -l stdin -d 'read candidates from stdin'
 complete -c fpt -l no-index -d 'always walk the filesystem'
 complete -c fpt -l no-cache -d 'disable result caches'
+complete -c fpt -l index -d 'build or refresh the path index'
+complete -c fpt -l refresh -d 'rebuild the path index'
+complete -c fpt -l forget -d 'delete the path index'
+complete -c fpt -l info -d 'show path index freshness'
+complete -c fpt -l git-status -d 'annotate git status'
 complete -c fpt -s H -l hidden -d 'include hidden files'
 complete -c fpt -s I -l no-ignore -d 'ignore ignore files'
 complete -c fpt -s d -l max-depth -d 'maximum depth'
+complete -c fpt -s t -l type -d 'file type' -xa 'file dir symlink executable empty'
 complete -c fpt -s e -l extension -d 'extension'
 complete -c fpt -s E -l exclude -d 'exclusion glob'
 complete -c fpt -s g -l glob -d 'inclusion glob'

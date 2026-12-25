@@ -1,0 +1,177 @@
+/// Persistent path index with directory and ignore-file freshness stamps.
+namespace fpt
+
+priv const INDEX_MAGIC: str = "FPTIDX01"
+priv const STAMP_DIR: u8 = 0u8
+priv const STAMP_FILE: u8 = 1u8
+
+pub struct IndexInfo {
+    pub paths: u64,
+    pub bytes: u64,
+    pub fresh: bool,
+}
+
+/// Default cache base: `$XDG_CACHE_HOME/fpt/path-index-v1` or `~/.cache/fpt/path-index-v1`.
+pub fn index_cache_base() -> str needs { std.sys.Env } {
+    let base: str = match std.sys.Env.var("XDG_CACHE_HOME") {
+        .Some(path) if path.len > 0 => path,
+        _ => {
+            let home: str = std.sys.Env.var("HOME") ?? ""
+            if home.len == 0 { return "" }
+            std.path.join(home, ".cache")
+        },
+    }
+    std.path.join(base, "fpt/path-index-v1")
+}
+
+priv fn join_bytes2(a: [u8], b: [u8]) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(a.len + b.len + 1)
+    out.push_bytes(a)
+    if a.len > 0 && a[a.len - 1] != '/' { out.push_byte('/') }
+    out.push_bytes(b)
+    out
+}
+
+priv fn add_stamp(mut stamps: Vec<(u8, u64, std.bytes.Bytes)>, kind: u8, path: [u8], mtime: i64) {
+    stamps.push((kind, mtime.to_u64(), std.bytes.Bytes.from_vec(path.to_vec())))
+}
+
+priv fn read_u64(data: [u8], at: u64) -> Option<u64> {
+    if at + 8 > data.len { return .None }
+    .Some(std.bytes.load_u64_le(data, at))
+}
+
+/// Cache file path for `root` and candidate prefix mode under `cache_base`.
+pub fn index_path(root: std.bytes.Bytes, prefixed: bool, cache_base: str) -> str needs { std.sys.Fs } {
+    if cache_base.len == 0 { return "" }
+    let canonical: str = try {
+        std.sys.Fs.resolve(std.text.from_utf8_lossy(root.view_of()))?
+    } catch {
+        std.sys.IoError { .. } => std.text.from_utf8_lossy(root.view_of()),
+    }
+    let h = std.hash.Blake3.new()
+    h.update("fpt-path-index-v1\0")
+    h.update(canonical)
+    h.update(if prefixed { b"1" } else { b"0" })
+    std.path.join(cache_base, std.enc.hex_32(h.finish()))
+}
+
+/// Build and atomically publish the index for the default walk configuration.
+pub fn build_index(root: std.bytes.Bytes, prefixed: bool, cache_base: str) -> Paths
+    needs { std.sys.Fs, std.os.Libc, walk.DarwinBulkSys }
+{
+    let paths = collect(root.clone(), WalkConfig.new(), prefixed)
+    if cache_base.len == 0 { return paths }
+    let cache_path: str = index_path(root.clone(), prefixed, cache_base)
+    if cache_path.len == 0 { return paths }
+    let root_st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(root.view_of())) catch {
+        std.sys.IoError { .. } => return paths
+    }
+    if !(root_st.kind is std.sys.FileKind.Dir) { return paths }
+    let stamps: Vec<(u8, u64, std.bytes.Bytes)> = []
+    add_stamp(mut stamps, STAMP_DIR, root.view_of(), root_st.modified.ns)
+    for suffix in [".gitignore", ".ignore", ".git/info/exclude"] {
+        let ip: std.bytes.Bytes = join_bytes2(root.view_of(), suffix)
+        let ist = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(ip.view_of())) catch { std.sys.IoError { .. } => continue }
+        if ist.kind is std.sys.FileKind.File { add_stamp(mut stamps, STAMP_FILE, ip.view_of(), ist.modified.ns) }
+    }
+    let roots: Vec<std.bytes.Bytes> = [root.clone()]
+    let opts = walk.RawOptions.new(roots)
+    opts.tool = walk.ToolIgnore.FdIgnore
+    let w = walk.RawWalk.new(opts)
+    while w.next() is .Some(entry) {
+        if !(entry.kind is std.sys.FileKind.Dir) { continue }
+        let dst = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(entry.path.view_of())) catch { std.sys.IoError { .. } => continue }
+        add_stamp(mut stamps, STAMP_DIR, entry.path.view_of(), dst.modified.ns)
+        for suffix in [".gitignore", ".ignore", ".git/info/exclude"] {
+            let ip: std.bytes.Bytes = join_bytes2(entry.path.view_of(), suffix)
+            let ist = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(ip.view_of())) catch { std.sys.IoError { .. } => continue }
+            if ist.kind is std.sys.FileKind.File { add_stamp(mut stamps, STAMP_FILE, ip.view_of(), ist.modified.ns) }
+        }
+    }
+    let payload: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+    payload.push_str(INDEX_MAGIC)
+    payload.push_u64_le(stamps.len())
+    for (kind, mtime, path) in stamps {
+        payload.push_byte(kind)
+        payload.push_u64_le(mtime)
+        payload.push_u64_le(path.len())
+        payload.push_bytes(path.view_of())
+    }
+    payload.push_u64_le(paths.len())
+    for i in 0..paths.len() {
+        let p: [u8] = paths.get(i)
+        payload.push_u64_le(p.len)
+        payload.push_bytes(p)
+    }
+    std.sys.Fs.make_dir_all(cache_base) ?? return paths
+    std.sys.Fs.write_atomic(cache_path, payload.view_of()) ?? return paths
+    paths
+}
+
+/// Load a fresh index, or None when missing, damaged, or stale.
+pub fn load_index(root: std.bytes.Bytes, prefixed: bool, cache_base: str) -> Option<Paths> needs { std.sys.Fs } {
+    if cache_base.len == 0 { return .None }
+    let cache_path: str = index_path(root.clone(), prefixed, cache_base)
+    if cache_path.len == 0 { return .None }
+    let data: Vec<u8> = try { std.sys.Fs.read(cache_path)? } catch { std.sys.IoError { .. } => return .None }
+    let bytes: [u8] = data.view_of()
+    if bytes.len < 16 || !std.bytes.eq(bytes[0..8], b"FPTIDX01") { return .None }
+    let at: u64 = 8
+    let .Some(stamp_count) = read_u64(bytes, at) else { return .None }
+    at += 8
+    let stamps: Vec<(u8, u64, std.bytes.Bytes)> = Vec.with_capacity(stamp_count)
+    for _ in 0..stamp_count {
+        if at >= bytes.len { return .None }
+        let kind: u8 = bytes[at]
+        at += 1
+        let .Some(mtime) = read_u64(bytes, at) else { return .None }
+        at += 8
+        let .Some(plen) = read_u64(bytes, at) else { return .None }
+        at += 8
+        if plen > bytes.len - at { return .None }
+        let path: std.bytes.Bytes = std.bytes.Bytes.from_vec(bytes[at..at + plen].to_vec())
+        at += plen
+        stamps.push((kind, mtime, path))
+    }
+    let .Some(path_count) = read_u64(bytes, at) else { return .None }
+    at += 8
+    let paths = Paths.new()
+    for _ in 0..path_count {
+        let .Some(plen) = read_u64(bytes, at) else { return .None }
+        at += 8
+        if plen > bytes.len - at { return .None }
+        let _ = paths.push(bytes[at..at + plen])
+        at += plen
+    }
+    for (kind, mtime, path) in stamps {
+        let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(path.view_of())) catch { std.sys.IoError { .. } => return .None }
+        let want_kind: std.sys.FileKind = if kind == STAMP_DIR { std.sys.FileKind.Dir } else { std.sys.FileKind.File }
+        if st.kind != want_kind { return .None }
+        if st.modified.ns.to_u64() != mtime { return .None }
+    }
+    .Some(paths)
+}
+
+pub fn forget_index(root: std.bytes.Bytes, prefixed: bool, cache_base: str) -> bool needs { std.sys.Fs } {
+    if cache_base.len == 0 { return false }
+    let cache_path: str = index_path(root, prefixed, cache_base)
+    if cache_path.len == 0 { return false }
+    try {
+        std.sys.Fs.remove(cache_path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub fn index_info(root: std.bytes.Bytes, prefixed: bool, cache_base: str) -> Option<IndexInfo> needs { std.sys.Fs } {
+    if cache_base.len == 0 { return .None }
+    let cache_path: str = index_path(root, prefixed, cache_base)
+    if cache_path.len == 0 { return .None }
+    let meta = std.sys.Fs.stat_os(std.path.OsPath.from_str(cache_path)) catch { std.sys.IoError { .. } => return .None }
+    match load_index(root, prefixed, cache_base) {
+        .Some(p) => .Some(IndexInfo { paths: p.len(), bytes: meta.len, fresh: true }),
+        .None => .Some(IndexInfo { paths: 0, bytes: meta.len, fresh: false }),
+    }
+}
