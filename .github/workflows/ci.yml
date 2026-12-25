@@ -11,7 +11,7 @@ jobs:
       - name: Install build and test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y ripgrep clang libc-devtools time
+          sudo apt-get install -y zsh fish ripgrep clang libc-devtools time
       - name: Install Blood 0.0.23
         run: |
           curl --retry 3 --retry-max-time 45 -fsSLO https://github.com/anomalyco/blood/raw/v0.0.23/tools/install/install.sh
