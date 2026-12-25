@@ -9,8 +9,8 @@ performance reference only.
 - Blood code: `blood/`. See [`blood/AGENTS.md`](blood/AGENTS.md) for commands,
   source layout, and invariants.
 - Benchmarks and differential harnesses: `bench/`.
-- Current measurements and compatibility: `blood/PERFORMANCE.md`,
-  `blood/COMPATIBILITY.md`.
+- Measurements and compatibility: [`blood/PERFORMANCE.md`](blood/PERFORMANCE.md)
+  and [`blood/COMPATIBILITY.md`](blood/COMPATIBILITY.md).
 
 ## Core rules for Blood changes
 

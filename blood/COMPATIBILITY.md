@@ -2,19 +2,19 @@
 
 | Area | Status |
 |---|---|
-| Path listing / filtering / multi-select | supported |
-| Raw POSIX path bytes | supported end-to-end; direct `getdents64` preserves non-UTF-8 directory names |
-| Hidden / ignore files | `.gitignore`, `.ignore`, `.git/info/exclude`; anchored, negation, directory-only, leading `**/`, trailing `/**`, and `a/**/b` forms |
-| Path index | memory-mapped snapshot with directory and ignore-file freshness stamps |
-| Content index | trigram Bloom index, lazily built for literal search, validated per file |
-| Filter cache | content/file-identity keyed; pre-read hit; `FPT_CACHE_MAX_BYTES` eviction |
-| Grep cache | invocation-keyed; path-index + per-file length/mtime/inode validation |
-| Content search | literal, classes, quantifiers, alternation, anchors, word boundaries, `\p{L}`/`\p{N}`; common ripgrep flags |
-| Capture groups / PCRE | `$0`/`$1` replacement fallback; full PCRE2 capture semantics not implemented |
-| JSON output | begin/match/end/summary compatible for tested fixtures |
-| Interactive picker | async ranking/preview, multi-select, help, preview scroll, mouse |
-| Git status | native `.git/index` + worktree: modified, deleted, type-change, untracked; staged-vs-`HEAD` object/pack decoding pending |
-| Shell completions | bash, zsh, fish, PowerShell |
-| Daemon | Unix socket, validated snapshot refresh by polling, client fallback |
-| Platforms | Linux aarch64 verified; other platforms intentionally out of scope for now |
-| External executables at runtime | none in Blood sources |
+| Path listing / filtering / multi-select | Supported |
+| Raw POSIX path bytes | Supported end to end; direct `getdents64` traversal preserves non-UTF-8 directory names |
+| Hidden / ignore files | Local `.gitignore`, `.ignore`, and `.git/info/exclude`; anchored paths, negation, directory-only rules, leading `**/`, trailing `/**`, and `a/**/b` forms |
+| Path index | Memory-mapped snapshot with directory and ignore-file freshness stamps |
+| Content index | Trigram Bloom index, lazily built for literal search, validated per file |
+| Filter cache | Content/file-identity keyed; pre-read hit; `FPT_CACHE_MAX_BYTES` eviction |
+| Grep cache | Invocation-keyed; path-index plus per-file length, mtime, and inode validation |
+| Content search | Literal search, classes, quantifiers, alternation, anchors, word boundaries, `\p{L}` / `\p{N}` properties, and common ripgrep flags |
+| Capture groups / PCRE | `$0` / `$1` replacement handling only; full PCRE2 capture semantics are not implemented |
+| JSON output | `begin`, `match`, `end`, and `summary` records compatible with tested fixtures |
+| Interactive picker | Async ranking and previews, multi-select, help, mouse, and preview scrolling |
+| Git status | Native `.git/index` v2/v3 plus worktree metadata: modified, deleted, type change, and untracked; staged-vs-`HEAD` object/pack decoding pending |
+| Shell completions | Bash, zsh, fish, and PowerShell |
+| Daemon | Unix socket, validated snapshot refresh by polling, silent client fallback |
+| Platforms | Linux aarch64 verified; other platforms are intentionally out of scope for now |
+| External executables at runtime | None in Blood sources |
