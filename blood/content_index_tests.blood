@@ -24,9 +24,16 @@ test "content index builds validates and finds entries" {
         let b_any = std.bytes.Bytes.with_capacity(tmp.path().len + 6u64)
         b_any.push_str(tmp.path())
         b_any.push_str("/a.txt")
-        let .Some(entry) = index.find(b_any.view_of()) else { assert false; return }
-        assert content_bloom_may_contain(entry.bloom, content_pattern_bloom("main"))
-        assert !content_bloom_may_contain(entry.bloom, content_pattern_bloom("zzzz"))
+        let .Some(ei) = index.find_index(b_any.view_of()) else { assert false; return }
+        assert index.entry_fresh(ei, 17u64, index.entry_mtime(ei))
+        let sparse_main: Vec<(u64, u64)> = []
+        let bm = content_pattern_bloom("main")
+        for w in 0..128u64 { if bm[w] != 0u64 { sparse_main.push((w, bm[w])) } }
+        assert index.entry_may_contain_sparse(ei, sparse_main.view_of())
+        let sparse_zzzz: Vec<(u64, u64)> = []
+        let bz = content_pattern_bloom("zzzz")
+        for w in 0..128u64 { if bz[w] != 0u64 { sparse_zzzz.push((w, bz[w])) } }
+        assert !index.entry_may_contain_sparse(ei, sparse_zzzz.view_of())
         let info = content_index_stats(root)
         assert info.0 == 2u64
         assert content_index_forget(root)

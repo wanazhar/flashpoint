@@ -1,17 +1,11 @@
 /// Persistent content trigram Bloom index for fast literal pruning.
 namespace fpt
 
-priv const CONTENT_INDEX_MAGIC: str = "FPTCTX01"
-
-pub struct ContentEntry {
-    pub path: std.bytes.Bytes,
-    pub len: u64,
-    pub mtime: u64,
-    pub bloom: [u64; 4],
-}
+priv const CONTENT_INDEX_MAGIC: str = "FPTCTX03"
 
 pub struct ContentIndex {
-    pub entries: Vec<ContentEntry>,
+    pub raw: std.bytes.Bytes,
+    pub offsets: Vec<u64>,
     pub root_mtime: u64,
 }
 
@@ -42,13 +36,13 @@ pub fn content_index_path(root: std.bytes.Bytes) -> str needs { std.sys.Fs, std.
 }
 
 @overflow(wrap)
-priv fn bloom_trigram(mut bloom: [u64; 4], a: u8, b: u8, c: u8) {
+priv fn bloom_trigram(mut bloom: [u64; 128], a: u8, b: u8, c: u8) {
     let x: u64 = 14695981039346656037u64
     x = (x ^ a.to_u64()) * 1099511628211u64
     x = (x ^ b.to_u64()) * 1099511628211u64
     x = (x ^ c.to_u64()) * 1099511628211u64
-    let p1: u64 = x & 255u64
-    let p2: u64 = (x >> 8u64) & 255u64
+    let p1: u64 = x & 8191u64
+    let p2: u64 = (x >> 13u64) & 8191u64
     bloom[p1 / 64u64] |= 1u64 << (p1 % 64u64)
     bloom[p2 / 64u64] |= 1u64 << (p2 % 64u64)
 }
@@ -57,8 +51,8 @@ fn lower_ascii(b: u8) -> u8 {
     if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
 }
 
-pub fn content_bloom(data: [u8]) -> [u64; 4] {
-    let bloom: [u64; 4] = [0u64; 4]
+pub fn content_bloom(data: [u8]) -> [u64; 128] {
+    let bloom: [u64; 128] = [0u64; 128]
     if data.len < 3 { return bloom }
     for i in 0..(data.len - 2) {
         bloom_trigram(mut bloom, lower_ascii(data[i]), lower_ascii(data[i + 1]), lower_ascii(data[i + 2]))
@@ -66,8 +60,8 @@ pub fn content_bloom(data: [u8]) -> [u64; 4] {
     bloom
 }
 
-pub fn content_pattern_bloom(pattern: str) -> [u64; 4] {
-    let bloom: [u64; 4] = [0u64; 4]
+pub fn content_pattern_bloom(pattern: str) -> [u64; 128] {
+    let bloom: [u64; 128] = [0u64; 128]
     if pattern.len < 3 { return bloom }
     for i in 0..(pattern.len - 2) {
         bloom_trigram(mut bloom, lower_ascii(pattern.byte(i)), lower_ascii(pattern.byte(i + 1)), lower_ascii(pattern.byte(i + 2)))
@@ -75,8 +69,8 @@ pub fn content_pattern_bloom(pattern: str) -> [u64; 4] {
     bloom
 }
 
-pub fn content_bloom_may_contain(bloom: [u64; 4], want: [u64; 4]) -> bool {
-    for w in 0..4u64 {
+pub fn content_bloom_may_contain(bloom: [u64; 128], want: [u64; 128]) -> bool {
+    for w in 0..128u64 {
         if (bloom[w] & want[w]) != want[w] { return false }
     }
     true
@@ -88,7 +82,12 @@ pub fn build_content_index(root: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std
     let base = content_index_base()
     std.sys.Fs.make_dir_all(base) ?? return 0u64
     let prefixed: bool = root.len() > 0 && !std.bytes.eq(root.view_of(), b".")
-    let paths = collect(root, WalkConfig.new(), prefixed)
+    let collected = collect(root, WalkConfig.new(), prefixed)
+    let paths: Vec<std.bytes.Bytes> = Vec.with_capacity(collected.len())
+    for i in 0..collected.len() { paths.push(std.bytes.Bytes.from_vec(collected.get(i).to_vec())) }
+    paths.sort_unstable_by(|a: std.bytes.Bytes, b: std.bytes.Bytes| -> Ordering {
+        std.bytes.cmp(a.view_of(), b.view_of())
+    })
     let payload = std.bytes.Bytes.with_capacity(256u64)
     payload.push_str(CONTENT_INDEX_MAGIC)
     let root_st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(root.view_of())) catch { std.sys.IoError { .. } => return 0u64 }
@@ -96,7 +95,7 @@ pub fn build_content_index(root: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std
     let entries = std.bytes.Bytes.new()
     let count: u64 = 0
     for i in 0..paths.len() {
-        let rel: [u8] = paths.get(i)
+        let rel: [u8] = paths[i].view_of()
         let full: std.bytes.Bytes = if prefixed { std.bytes.Bytes.from_vec(rel.to_vec()) } else { full_path(root.view_of(), rel) }
         let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(full.view_of())) catch { std.sys.IoError { .. } => continue }
         if !(st.kind is std.sys.FileKind.File) { continue }
@@ -107,7 +106,7 @@ pub fn build_content_index(root: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std
         entries.push_bytes(rel)
         entries.push_u64_le(st.len)
         entries.push_u64_le(st.modified.ns.to_u64())
-        for w in 0..4u64 { entries.push_u64_le(bloom[w]) }
+        for w in 0..128u64 { entries.push_u64_le(bloom[w]) }
     }
     payload.push_u64_le(count)
     payload.push_bytes(entries.view_of())
@@ -128,41 +127,25 @@ pub fn load_content_index(root: std.bytes.Bytes) -> Option<ContentIndex> needs {
     let path = content_index_path(root)
     if path.len == 0 { return .None }
     let data: Vec<u8> = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return .None }
-    let bytes: [u8] = data.view_of()
-    if bytes.len < 24 || !std.bytes.eq(bytes[0..8], b"FPTCTX01") { return .None }
-    let at: u64 = 8
-    let root_mtime: u64 = load_u64(bytes, at) ?? return .None
-    at += 8
+    let raw: std.bytes.Bytes = std.bytes.Bytes.from_vec(data)
+    let bytes: [u8] = raw.view_of()
+    if bytes.len < 24 || !std.bytes.eq(bytes[0..8], b"FPTCTX03") { return .None }
+    let root_mtime: u64 = load_u64(bytes, 8u64) ?? return .None
     let root_st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(root.view_of())) catch { std.sys.IoError { .. } => return .None }
     if root_st.modified.ns.to_u64() != root_mtime { return .None }
-    let count: u64 = load_u64(bytes, at) ?? return .None
-    at += 8
-    let entries: Vec<ContentEntry> = Vec.with_capacity(count)
+    let count: u64 = load_u64(bytes, 16u64) ?? return .None
+    let offsets: Vec<u64> = Vec.with_capacity(count)
+    let at: u64 = 24u64
+    let pos: u64 = at
     for _ in 0..count {
-        let plen: u64 = load_u64(bytes, at) ?? return .None
-        at += 8
-        if plen > bytes.len - at { return .None }
-        let rel: std.bytes.Bytes = std.bytes.Bytes.from_vec(bytes[at..at + plen].to_vec())
-        at += plen
-        let len: u64 = load_u64(bytes, at) ?? return .None
-        at += 8
-        let mtime: u64 = load_u64(bytes, at) ?? return .None
-        at += 8
-        let bloom: [u64; 4] = [0u64; 4]
-        for w in 0..4u64 {
-            bloom[w] = load_u64(bytes, at) ?? return .None
-            at += 8
-        }
-        let prefixed: bool = root.len() > 0 && !std.bytes.eq(root.view_of(), b".")
-        let full: std.bytes.Bytes = if prefixed { rel.clone() } else { full_path(root.view_of(), rel.view_of()) }
-        let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(full.view_of())) catch { std.sys.IoError { .. } => return .None }
-        if st.len != len || st.modified.ns.to_u64() != mtime { return .None }
-        entries.push(ContentEntry { path: rel, len, mtime, bloom })
+        if pos + 8u64 > bytes.len() { return .None }
+        offsets.push(pos)
+        let plen: u64 = load_u64(bytes, pos) ?? return .None
+        let step: u64 = 8u64 + plen + 16u64 + 1024u64
+        if pos + step > bytes.len() { return .None }
+        pos += step
     }
-    entries.sort_unstable_by(|a: ContentEntry, b: ContentEntry| -> Ordering {
-        std.bytes.cmp(a.path.view_of(), b.path.view_of())
-    })
-    .Some(ContentIndex { entries, root_mtime })
+    .Some(ContentIndex { raw, offsets, root_mtime })
 }
 
 priv fn load_u64(data: [u8], at: u64) -> Option<u64> {
@@ -170,28 +153,53 @@ priv fn load_u64(data: [u8], at: u64) -> Option<u64> {
     .Some(std.bytes.load_u64_le(data, at))
 }
 
-pub fn ContentIndex.find(c: ContentIndex, path: [u8]) -> Option<ContentEntry> {
+pub fn ContentIndex.find_index(c: ContentIndex, path: [u8]) -> Option<u64> {
     let lo: u64 = 0u64
-    let hi: u64 = c.entries.len()
+    let hi: u64 = c.offsets.len()
+    let raw: [u8] = c.raw.view_of()
     while lo < hi {
         let mid: u64 = lo + (hi - lo) / 2u64
-        let entry = c.entries[mid]
-        let ord: Ordering = std.bytes.cmp(entry.path.view_of(), path)
-        if ord is Ordering.Equal {
-            return .Some(ContentEntry {
-                path: entry.path.clone(),
-                len: entry.len,
-                mtime: entry.mtime,
-                bloom: entry.bloom,
-            })
-        } else if ord is Ordering.Less {
-            lo = mid + 1u64
-        } else {
-            hi = mid
-        }
+        let off: u64 = c.offsets[mid]
+        let plen: u64 = load_u64(raw, off) ?? return .None
+        let entry_path: [u8] = raw[off + 8u64..off + 8u64 + plen]
+        let ord: Ordering = std.bytes.cmp(entry_path, path)
+        if ord is Ordering.Equal { return .Some(mid) }
+        if ord is Ordering.Less { lo = mid + 1u64 } else { hi = mid }
     }
     .None
 }
+
+pub fn ContentIndex.entry_len(c: ContentIndex, i: u64) -> u64 {
+    let off: u64 = c.offsets[i]
+    let raw: [u8] = c.raw.view_of()
+    let plen: u64 = load_u64(raw, off) ?? 0u64
+    load_u64(raw, off + 8u64 + plen) ?? 0u64
+}
+
+pub fn ContentIndex.entry_mtime(c: ContentIndex, i: u64) -> u64 {
+    let off: u64 = c.offsets[i]
+    let raw: [u8] = c.raw.view_of()
+    let plen: u64 = load_u64(raw, off) ?? 0u64
+    load_u64(raw, off + 8u64 + plen + 8u64) ?? 0u64
+}
+
+pub fn ContentIndex.entry_fresh(c: ContentIndex, i: u64, len: u64, mtime: u64) -> bool {
+    c.entry_len(i) == len && c.entry_mtime(i) == mtime
+}
+
+pub fn ContentIndex.entry_may_contain_sparse(c: ContentIndex, i: u64, sparse: [(u64, u64)]) -> bool {
+    let off: u64 = c.offsets[i]
+    let raw: [u8] = c.raw.view_of()
+    let plen: u64 = load_u64(raw, off) ?? 0u64
+    let bloom_off: u64 = off + 8u64 + plen + 16u64
+    for (word, bits) in sparse {
+        let v: u64 = load_u64(raw, bloom_off + word * 8u64) ?? 0u64
+        if (v & bits) != bits { return false }
+    }
+    true
+}
+
+pub fn ContentIndex.entries_len(c: ContentIndex) -> u64 { c.offsets.len() }
 
 pub fn content_index_forget(root: std.bytes.Bytes) -> bool needs { std.sys.Fs, std.sys.Env } {
     let path = content_index_path(root)
@@ -209,7 +217,7 @@ pub fn content_index_stats(root: std.bytes.Bytes) -> (u64, u64) needs { std.sys.
     if path.len == 0 { return (0u64, 0u64) }
     let st = std.sys.Fs.stat_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return (0u64, 0u64) }
     let count: u64 = match load_content_index(root) {
-        .Some(index) => index.entries.len(),
+        .Some(index) => index.entries_len(),
         .None => 0u64,
     }
     (count, st.len)
