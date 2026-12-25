@@ -2,7 +2,7 @@
 namespace fpt
 
 priv const FILTER_CACHE_MIN_BYTES: u64 = 1_048_576
-priv const FILTER_CACHE_SCHEMA: str = "fpt.flat-filter-cache.v2\0"
+priv const FILTER_CACHE_SCHEMA: str = "fpt.flat-filter-cache.v3\0"
 
 @derive(Copy)
 pub struct FilterFileStamp {

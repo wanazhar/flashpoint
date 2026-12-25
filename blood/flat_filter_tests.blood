@@ -61,6 +61,10 @@ test "parallel flat filter matches serial output" {
     }
 }
 
+test "flat filter defers non-ascii input to normalization-aware ranking" {
+    assert filter_flat(b"caf\xc3\xa9.rs\n", "cafe", false) is .None
+}
+
 test "flat filter leaves general queries to the general ranker" {
     for query in ["", "two words", "white\tspace", "!main", "^src", "'main", "main$", "src\\main", "máin"] {
         assert filter_flat(b"src/main.rs\n", query, false) is .None

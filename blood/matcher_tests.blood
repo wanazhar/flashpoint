@@ -70,6 +70,16 @@ test "nucleo escaped markers stay literal" {
     assert rank(p, "docs\\ manual").len() == 1
 }
 
+test "smart normalization matches accented paths like nucleo" {
+    let p = arena(["café.rs", "cafe.txt", "other.rs"])
+    let ascii = rank(p, "cafe")
+    assert ascii.len() == 2
+    let accented = rank(p, "café")
+    assert accented.len() == 1
+    assert std.bytes.eq(p.get(accented[0].index), b"caf\xc3\xa9.rs")
+    assert rank(p, "^cafe").len() == 2
+}
+
 test "boosts reorder empty queries without changing zero boost order" {
     let p = arena(["a", "b", "c"])
     let hits = rank_boosted(p, "", [0, 0, 160])

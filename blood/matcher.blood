@@ -19,6 +19,7 @@ priv struct AtomToken {
 priv struct CompiledTerm {
     kind: AtomKind,
     negate: bool,
+    normalize: bool,
     text: str,
     slot: fuzzy.AnchorSlot,
 }
@@ -79,17 +80,22 @@ priv fn parse_atom(query: str, token: AtomToken) -> Option<CompiledTerm> {
     if append_dollar { text.push("$") }
     if text.len == 0 { return .None }
     let fold: fuzzy.CaseFold = fuzzy.fold_of(.Smart, text)
-    .Some(CompiledTerm { kind, negate, text: text.clone(), slot: fuzzy.AnchorSlot.new(text, fold) })
+    let normalize: bool = normalization_enabled(text)
+    .Some(CompiledTerm { kind, negate, normalize, text: text.clone(), slot: fuzzy.AnchorSlot.new(text, fold) })
 }
 
-priv fn compile_terms(query: str) -> Vec<CompiledTerm> {
+priv fn compile_terms(query: str) -> (Vec<CompiledTerm>, bool) {
     let out: Vec<CompiledTerm> = []
+    let any_norm: bool = false
     let at: u64 = 0
     while next_atom(query, at) is .Some(token) {
         at = token.end
-        if parse_atom(query, token) is .Some(term) { out.push(term) }
+        if parse_atom(query, token) is .Some(term) {
+            if term.normalize { any_norm = true }
+            out.push(term)
+        }
     }
-    out
+    (out, any_norm)
 }
 
 priv fn score_term(mut m: fuzzy.Matcher, term: CompiledTerm, path: [u8]) -> Option<i64> {
@@ -126,14 +132,18 @@ pub fn rank_boosted_ids(paths: Paths, query: str, ids: [u64], boosts: [u64]) -> 
         })
         return out
     }
-    let terms: Vec<CompiledTerm> = compile_terms(query)
+    let (terms, any_norm): (Vec<CompiledTerm>, bool) = compile_terms(query)
     let m = fuzzy.Matcher.new(.Smart)
     for id in ids {
         let path: [u8] = paths.get(id)
+        let normalized: std.bytes.Bytes = std.bytes.Bytes.new()
+        let use_norm: bool = any_norm && !std.bytes.is_ascii(path)
+        if use_norm { normalized = normalize_bytes(path) }
         let keep: bool = true
         let score: i64 = 0
         for term in terms {
-            let hit: Option<i64> = score_term(mut m, term, path)
+            let candidate: [u8] = if term.normalize && use_norm { normalized.view_of() } else { path }
+            let hit: Option<i64> = score_term(mut m, term, candidate)
             if term.negate {
                 if hit.is_some() { keep = false; break }
             } else if hit is .Some(value) {
@@ -173,14 +183,18 @@ pub fn rank_boosted(paths: Paths, query: str, boosts: [u64]) -> Vec<fuzzy.Ranked
         }
         return out
     }
-    let terms: Vec<CompiledTerm> = compile_terms(query)
+    let (terms, any_norm): (Vec<CompiledTerm>, bool) = compile_terms(query)
     let m = fuzzy.Matcher.new(.Smart)
     for i in 0..paths.len() {
         let path: [u8] = paths.get(i)
+        let normalized: std.bytes.Bytes = std.bytes.Bytes.new()
+        let use_norm: bool = any_norm && !std.bytes.is_ascii(path)
+        if use_norm { normalized = normalize_bytes(path) }
         let keep: bool = true
         let score: i64 = 0
         for term in terms {
-            let hit: Option<i64> = score_term(mut m, term, path)
+            let candidate: [u8] = if term.normalize && use_norm { normalized.view_of() } else { path }
+            let hit: Option<i64> = score_term(mut m, term, candidate)
             if term.negate {
                 if hit.is_some() { keep = false; break }
             } else if hit is .Some(value) {

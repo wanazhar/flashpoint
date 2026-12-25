@@ -86,6 +86,7 @@ priv fn flat_render(input: [u8], mut hits: Vec<FlatHit>, null: bool) -> std.byte
 /// Filter LF-delimited bytes directly and render hits by descending greedy score.
 /// Empty output means no match; none means the query needs the general ranker.
 pub fn filter_flat(input: [u8], query: str, null: bool) -> Option<std.bytes.Bytes> {
+    if !std.bytes.is_ascii(input) { return .None }
     let q: [u8] = query
     let .Some(fold) = flat_query_fold(q) else { return .None }
     let hits = flat_collect(input, q, fold, FlatPart { pos: 0, stop: input.len })
@@ -95,6 +96,7 @@ pub fn filter_flat(input: [u8], query: str, null: bool) -> Option<std.bytes.Byte
 /// Parallel variant for large inputs. Chunk boundaries always follow LF, so every
 /// worker sees complete records and the final start offset preserves input-order ties.
 pub fn filter_flat_parallel(input: [u8], query: str, null: bool) -> Option<std.bytes.Bytes> needs { std.tasks.Tasks } {
+    if !std.bytes.is_ascii(input) { return .None }
     if input.len < FLAT_PARALLEL_MIN_BYTES || std.tasks.Tasks.width() <= 1 {
         return filter_flat(input, query, null)
     }
