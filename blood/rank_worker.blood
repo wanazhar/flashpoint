@@ -18,6 +18,17 @@ pub fn rank_send_latest(ch: std.sync.Channel<str>, move query: str) {
     }
 }
 
+// Extending a negation, changing a suffix anchor or escaping punctuation
+// can reintroduce paths. Only reuse subsets for plain fuzzy extensions.
+priv fn can_refine(previous: str, query: str) -> bool {
+    if previous.len == 0 || query.len <= previous.len || !query.starts_with(previous) { return false }
+    for i in 0..query.len {
+        let b = query.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')) { return false }
+    }
+    true
+}
+
 /// Score complete queries in the background and wake the UI for every result.
 pub fn rank_worker(paths: Paths, boosts: [u64], commands: std.sync.Channel<str>, move results: std.sync.Sink<RankMsg>, waker: terminal.Waker)
     needs { std.tasks.Tasks }
@@ -26,15 +37,23 @@ pub fn rank_worker(paths: Paths, boosts: [u64], commands: std.sync.Channel<str>,
     let previous_query: str = ""
     let previous_ids: Vec<u64> = []
     let refinable: bool = false
+    let pending: Option<str> = .None
     loop {
-        let query: str = try { commands.recv()? } catch {
-            std.sync.ChannelClosed {} => break,
+        let query: str = match pending {
+            .Some(value) => value,
+            .None => try { commands.recv()? } catch { std.sync.ChannelClosed {} => break },
         }
-        let refine: bool = refinable && previous_query.len > 0 && query.len > previous_query.len && query.starts_with(previous_query)
+        pending = .None
+        let refine: bool = refinable && can_refine(previous_query, query)
         let hits = if refine {
             rank_boosted_ids(paths, query, previous_ids.view_of(), boosts)
         } else {
-            rank_parallel(paths, query, boosts)
+            let (ranked, replacement) = rank_interruptible(paths, query, boosts, commands)
+            if replacement.is_some() {
+                pending = replacement
+                continue
+            }
+            ranked
         }
         let total: u64 = hits.len()
         let next_refinable: bool = total <= PICKER_HIT_CAP && query.len > 0
