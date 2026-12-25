@@ -47,7 +47,7 @@ priv struct Cli {
     @cli.Command(value_name: "PATTERN", help: "time-budgeted fuzzy content search") fuzzy_grep: Option<str>,
     @cli.Command(value_name: "SHELL", help: "print shell completions (bash, zsh, or fish)") completions: Option<str>,
     @cli.Command(help: "force filter mode to read candidates from stdin") stdin: bool,
-    @cli.Command(help: "always walk instead of using an index (the only mode currently rewritten)") no_index: bool,
+    @cli.Command(help: "always walk instead of using the path index or daemon") no_index: bool,
     @cli.Command(short: "H", help: "include hidden files and directories") hidden: bool,
     @cli.Command(short: "I", alias: "unrestricted", help: "do not read ignore files") no_ignore: bool,
     @cli.Command(short: "d", value_name: "DEPTH", help: "maximum directory depth") max_depth: Option<u64>,
