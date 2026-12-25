@@ -1,6 +1,6 @@
 <div align="center">
 
-# fpt
+# 🩸 fpt ⚡
 
 ### The pure-Blood fuzzy file finder and content search
 
@@ -12,16 +12,17 @@
 ![Platform](https://img.shields.io/badge/verified-Linux%20aarch64-8B0000?style=flat-square&labelColor=1a0000)
 
 ```text
-                   ▄█▀
-                ▄███▀
-             ▄█████▀
-          ▄███████████
-          ▀▀▀▀▀█████▀
-             ▄████▀
-           ▄███▀
-         ▄██▀
-        ▀
-
+            ▄▄▄▄▄▄▄            
+         ▄████████▀██▄         
+       ▄████████▀▄█████▄       
+       ███████▀ ▄███████       
+      ██████▀  ▀▀▀▀▀█████      
+      █████▄▄▄▄▄  ▄██████      
+       ███████▀ ▄███████       
+       ▀█████▀▄████████▀       
+         ▀██▄████████▀         
+            ▀▀▀▀▀▀▀            
+                               
 f p t   /   f l a s h p o i n t
 ```
 
@@ -185,6 +186,6 @@ Contributor guide: [`blood/AGENTS.md`](blood/AGENTS.md).
 
 <div align="center">
 
-### fpt — find fast, stay pure.
+### 🩸 fpt — find fast, stay pure. ⚡
 
 </div>
