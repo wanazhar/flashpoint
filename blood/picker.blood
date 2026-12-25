@@ -18,8 +18,6 @@ pub struct PickerState {
     boosts: Vec<u64> = [],
     statuses: Vec<GitStatus> = [],
     filter_status: str = "",
-    filter_ext: str = "",
-    filter_path: str = "",
     active_query: str = "",
     filter_epoch: u64 = 0,
     selected: u64,
@@ -62,7 +60,19 @@ pub fn PickerState.set_statuses(mut s: PickerState, statuses: [GitStatus]) {
     s.filter_epoch += 1u64
 }
 
-priv fn picker_query_tokens(mut s: PickerState, query: str) -> str {
+priv struct PickerQuery {
+    filter_status: str = "",
+    filter_ext: str = "",
+    filter_path: str = "",
+    active_query: str = "",
+}
+
+priv fn picker_filtered(s: PickerQuery) -> bool {
+    s.filter_status.len + s.filter_ext.len + s.filter_path.len > 0
+}
+
+priv fn picker_query_tokens(query: str) -> PickerQuery {
+    let s = PickerQuery {}
     let cleaned: str = ""
     let at: u64 = 0u64
     while at < query.len {
@@ -83,23 +93,26 @@ priv fn picker_query_tokens(mut s: PickerState, query: str) -> str {
             cleaned.push(token)
         }
     }
-    s.active_query = cleaned.clone()
-    cleaned
+    s.active_query = cleaned
+    s
 }
 
 pub fn PickerState.update_query_tokens(mut s: PickerState) -> str {
     s.filter_epoch += 1u64
-    picker_query_tokens(mut s, s.query.clone())
+    let parsed = picker_query_tokens(s.query)
+    s.filter_status = parsed.filter_status.clone()
+    s.active_query = parsed.active_query.clone()
+    s.active_query.clone()
 }
 
-priv fn picker_hit_allowed(s: PickerState, id: u64) -> bool {
+priv fn picker_hit_allowed(s: PickerQuery, paths: Paths, statuses: [GitStatus], id: u64) -> bool {
     if s.filter_status.len > 0 {
-        if id >= s.statuses.len() { return false }
-        if !status_matches(s.statuses[id], s.filter_status) { return false }
+        if id >= statuses.len() { return false }
+        if !status_matches(statuses[id], s.filter_status) { return false }
     }
-    if s.filter_ext.len > 0 && !std.text.from_utf8_lossy(s.paths.get(id)).ends_with(s.filter_ext) { return false }
+    if s.filter_ext.len > 0 && !std.text.from_utf8_lossy(paths.get(id)).ends_with(s.filter_ext) { return false }
     if s.filter_path.len > 0 {
-        let path: str = std.text.from_utf8_lossy(s.paths.get(id))
+        let path: str = std.text.from_utf8_lossy(paths.get(id))
         if !path.contains(s.filter_path) { return false }
     }
     true
@@ -145,16 +158,10 @@ pub fn PickerState.is_checked(s: PickerState, id: u64) -> bool {
 
 /// Apply a completed result only when its query is still current.
 pub fn PickerState.apply_rank(mut s: PickerState, query: str, move hits: Vec<Ranked>) {
-    if s.active_query != query && s.query != query { return }
+    if s.query != query { return }
     let previous = s.selected
-    let filtered: Vec<Ranked> = []
-    for hit in hits {
-        if picker_hit_allowed(s, hit.index) {
-            filtered.push(hit)
-            if filtered.len() >= PICKER_HIT_CAP { break }
-        }
-    }
-    s.hits = filtered
+    if hits.len() > PICKER_HIT_CAP { hits.truncate(PICKER_HIT_CAP) }
+    s.hits = move hits
     s.selected = if s.hits.len() == 0 {
         0
     } else if previous >= s.hits.len() {

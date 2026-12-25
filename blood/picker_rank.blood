@@ -40,7 +40,7 @@ priv fn offer_hit(paths: Paths, mut heap: Vec<Ranked>, hit: Ranked) {
     heap[at] = hit
 }
 
-priv fn rank_range(paths: Paths, query: CandidateQuery, boosts: [u64], start: u64, end: u64) -> Vec<Ranked> {
+priv fn rank_range(paths: Paths, query: CandidateQuery, boosts: [u64], filters: PickerQuery, statuses: [GitStatus], start: u64, end: u64) -> Vec<Ranked> {
     let heap: Vec<Ranked> = Vec.with_capacity(std.num.min(RANK_LIMIT, end - start))
     // For sparse queries, reject whole groups before touching individual
     // spans. Non-ASCII blocks may contain matches after normalization.
@@ -59,6 +59,7 @@ priv fn rank_range(paths: Paths, query: CandidateQuery, boosts: [u64], start: u6
                 && (!term.normalize || std.bytes.is_ascii(data)) { continue }
         }
         for i in first..stop {
+            if !picker_hit_allowed(filters, paths, statuses, i) { continue }
             if score_candidate_query(query, paths.get(i)) is .Some(score) {
                 let boost: i64 = if i < boosts.len { boosts[i].to_i64() } else { 0 }
                 offer_hit(paths, mut heap, Ranked { index: i, score: score + boost })
@@ -79,17 +80,17 @@ priv fn picker_top(paths: Paths, query: str, boosts: [u64]) -> Vec<Ranked> {
             return first
         }
     }
-    let heap = rank_range(paths, compile_candidate_query(query), boosts, 0u64, paths.len())
+    let heap = rank_range(paths, compile_candidate_query(query), boosts, PickerQuery {}, [], 0u64, paths.len())
     heap.sort_unstable_by(|a: Ranked, b: Ranked| -> Ordering { hit_order(paths, a, b) })
     heap
 }
 
-priv fn rank_batch(paths: Paths, query: CandidateQuery, boosts: [u64], start: u64, end: u64, mut heap: Vec<Ranked>)
+priv fn rank_batch(paths: Paths, query: CandidateQuery, boosts: [u64], filters: PickerQuery, statuses: [GitStatus], start: u64, end: u64, mut heap: Vec<Ranked>)
     needs { std.tasks.Tasks }
 {
     let width = std.num.min(8u64, std.tasks.Tasks.width())
     if width <= 1 || end - start < 32768 {
-        let hits = rank_range(paths, query, boosts, start, end)
+        let hits = rank_range(paths, query, boosts, filters, statuses, start, end)
         for hit in hits { offer_hit(paths, mut heap, hit) }
         return
     }
@@ -99,7 +100,7 @@ priv fn rank_batch(paths: Paths, query: CandidateQuery, boosts: [u64], start: u6
     }
     // A hit outside any local top K cannot be in the global top K.
     let runs = std.tasks.par_map(parts.view_of(), |part: (u64, u64)| -> Vec<Ranked> {
-        rank_range(paths, query, boosts, part.0, part.1)
+        rank_range(paths, query, boosts, filters, statuses, part.0, part.1)
     })
     for run in runs {
         for hit in run { offer_hit(paths, mut heap, hit) }
@@ -107,14 +108,15 @@ priv fn rank_batch(paths: Paths, query: CandidateQuery, boosts: [u64], start: u6
 }
 
 /// Return a superseding command instead of publishing partial rankings.
-priv fn rank_interruptible(paths: Paths, query: str, boosts: [u64], commands: std.sync.Channel<str>) -> (Vec<Ranked>, Option<str>) needs { std.tasks.Tasks } {
-    if query.len == 0 || paths.len() < 32768 { return (picker_top(paths, query, boosts), .None) }
+priv fn rank_interruptible(paths: Paths, filters: PickerQuery, boosts: [u64], statuses: [GitStatus], commands: std.sync.Channel<str>) -> (Vec<Ranked>, Option<str>) needs { std.tasks.Tasks } {
+    let query = filters.active_query
+    if !picker_filtered(filters) && (query.len == 0 || paths.len() < 32768) { return (picker_top(paths, query, boosts), .None) }
     let heap: Vec<Ranked> = Vec.with_capacity(RANK_LIMIT)
     let compiled = compile_candidate_query(query)
     let start: u64 = 0
     while start < paths.len() {
         let end = std.num.min(paths.len(), start + 65536u64)
-        rank_batch(paths, compiled, boosts, start, end, mut heap)
+        rank_batch(paths, compiled, boosts, filters, statuses, start, end, mut heap)
         if commands.try_recv() is .Ok(next) { return ([], .Some(next)) }
         start = end
     }

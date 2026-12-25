@@ -90,12 +90,12 @@ test "parallel shards preserve global top hits and normalized candidates" {
         let ch = std.sync.Channel.new<str>(1)
         defer std.sync.Channel.release(ch)
         rank_send_latest(ch, "new")
-        let (partial, newer) = rank_interruptible(paths, "old", [], ch)
+        let (partial, newer) = rank_interruptible(paths, picker_query_tokens("old"), [], [], ch)
         assert partial.len() == 0
         assert (newer ?? "") == "new"
         for query in ["main", "Z", "cafe", "!main", "absent"] {
             let expected = rank(paths, query)
-            let (got, next) = rank_interruptible(paths, query, [], ch)
+            let (got, next) = rank_interruptible(paths, picker_query_tokens(query), [], [], ch)
             assert next is .None
             assert got.len() == std.num.min(expected.len(), RANK_LIMIT)
             for i in 0..got.len() { assert got[i].index == expected[i].index }
@@ -108,4 +108,25 @@ test "query refinement excludes changes that can add candidates" {
     assert !can_refine("!a", "!ab")
     assert !can_refine("a$", "a$$b")
     assert !can_refine("ma", "m")
+}
+
+test "filters find candidates outside the global top K across shards" {
+    provide { std.tasks.PoolTasks } {
+        let paths = Paths.with_index_ties()
+        let statuses: Vec<GitStatus> = []
+        for i in 0..40000u64 {
+            let _ = paths.push("a.txt")
+            statuses.push(.None)
+        }
+        let _ = paths.push("src/za.rs")
+        statuses.push(.Staged)
+        let ch = std.sync.Channel.new<str>(1)
+        defer std.sync.Channel.release(ch)
+        for query in ["*.rs", "status:staged", "/src/", "a *.rs /src/ status:changed"] {
+            let (hits, next) = rank_interruptible(paths, picker_query_tokens(query), [], statuses.view_of(), ch)
+            assert next is .None
+            assert hits.len() == 1
+            assert hits[0].index == 40000
+        }
+    }
 }

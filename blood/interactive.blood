@@ -14,7 +14,7 @@ priv fn drain_results(ch: std.sync.Channel<RankMsg>, mut state: PickerState, mut
     while n < 256 {
         match ch.try_recv() {
             .Ok(RankMsg.Ranked { query, hits }) => {
-                if query != state.active_query() && query != state.query() { continue }
+                if query != state.query() { continue }
                 pending = false
                 state.apply_rank(query, move hits)
                 dirty = true
@@ -102,7 +102,7 @@ pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
     let fd: std.os.Fd = std.os.from_raw(0)
     scope {
         let worker = fork {
-            rank_worker(worker_paths, boosts.view_of(), command_ch, result_ch.sink(), waker)
+            rank_worker(worker_paths, boosts.view_of(), statuses.view_of(), command_ch, result_ch.sink(), waker)
         }
         let preview_task = fork {
             preview_worker(preview_cmd, preview_res.sink(), waker)
@@ -135,8 +135,8 @@ pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
                 }
                 // A paste or burst of keystrokes needs only one ranking pass.
                 if !quit && (state.query() != before_query || state.filter_epoch() != before_epoch) {
-                    let cleaned: str = state.update_query_tokens()
-                    rank_send_latest(command_ch, cleaned)
+                    let _ = state.update_query_tokens()
+                    rank_send_latest(command_ch, state.query())
                     pending = true
                     dirty = true
                 }
