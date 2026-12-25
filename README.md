@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🩸 fpt
+# fpt
 
 ### The pure-Blood fuzzy file finder and content search
 
@@ -12,13 +12,17 @@
 ![Platform](https://img.shields.io/badge/verified-Linux%20aarch64-8B0000?style=flat-square&labelColor=1a0000)
 
 ```text
-          ▄███▄
-         ███████
-        █████████
-        █████████
-         ███████
-          ▀███▀
-       f p t   /   f l a s h p o i n t
+                   ▄█▀
+                ▄███▀
+             ▄█████▀
+          ▄███████████
+          ▀▀▀▀▀█████▀
+             ▄████▀
+           ▄███▀
+         ▄██▀
+        ▀
+
+f p t   /   f l a s h p o i n t
 ```
 
 </div>
@@ -30,7 +34,7 @@ workspace remains in the repository as a behavioral and performance reference.
 
 ---
 
-## ⚡ Get fpt
+## Get fpt
 
 There are no published release binaries yet. Build `fpt` from this checkout and
 install the built binary with the repository script.
@@ -77,23 +81,23 @@ fpt --forget [ROOT]     # clear indexes and caches
 
 ---
 
-## 🩸 Why fpt
+## Why fpt
 
-|  |  |
+| Feature | Details |
 |---|---|
-| 🚀 **Fast where it matters** | Warm flat filtering is roughly 28x faster than Rust Flashpoint and roughly 68x faster than `fzf --filter` on the 1M-path corpus. |
-| 🧬 **Pure Blood native** | Matcher, walker, globs, content search, regex engine, indexes, daemon, terminal UI, git status, and caches are implemented locally in Blood. |
-| 🗑 **Zero external dependencies** | `blood/package.blood` has `deps: []`, `grants: []`, `ffi: Ffi {}`. No package dependencies and no C sources. |
-| 🔐 **Raw-byte safe** | Invalid UTF-8 paths, raw stdin records, NUL output, and non-UTF-8 directory entries are preserved end to end. |
-| 🧠 **Smart matching** | Nucleo-style atoms, fuzzy subsequences, smart case, negation, escaped markers, and 453-scalar smart normalization. |
-| 📦 **Offline indexes** | Memory-mapped path index and trigram Bloom content index with validated caches. |
-| 👻 **Resident daemon** | Unix-socket query server with staleness polling and silent client fallback. |
-| 🖥 **Native picker** | Async ranking and previews, multi-select, help, mouse support, and preview scrolling. |
-| 🌿 **Native git status** | Parsed from `.git/index` and worktree metadata without spawning `git`. |
+| **Fast where it matters** | Warm flat filtering is roughly 28x faster than Rust Flashpoint and roughly 68x faster than `fzf --filter` on the 1M-path corpus. |
+| **Pure Blood native** | Matcher, walker, globs, content search, regex engine, indexes, daemon, terminal UI, git status, and caches are implemented locally in Blood. |
+| **Zero external dependencies** | `blood/package.blood` has `deps: []`, `grants: []`, `ffi: Ffi {}`. No package dependencies and no C sources. |
+| **Raw-byte safe** | Invalid UTF-8 paths, raw stdin records, NUL output, and non-UTF-8 directory entries are preserved end to end. |
+| **Smart matching** | Nucleo-style atoms, fuzzy subsequences, smart case, negation, escaped markers, and 453-scalar smart normalization. |
+| **Offline indexes** | Memory-mapped path index and trigram Bloom content index with validated caches. |
+| **Resident daemon** | Unix-socket query server with staleness polling and silent client fallback. |
+| **Native picker** | Async ranking and previews, multi-select, help, mouse support, and preview scrolling. |
+| **Native git status** | Parsed from `.git/index` and worktree metadata without spawning `git`. |
 
 ---
 
-## 📊 Scoreboard
+## Benchmarks
 
 Measured on Linux aarch64, 2 vCPU, on a shared host. Absolute milliseconds vary
 with host load; ratios come from the same measurement batch. Full tables and
@@ -113,7 +117,7 @@ repeated queries against an unchanged file or tree.
 
 ---
 
-## 🧰 Command surface
+## Command surface
 
 ```text
 fpt                        interactive picker on a TTY
@@ -143,7 +147,7 @@ ripgrep-compatible formatting switches. See
 
 ---
 
-## 🧪 Verification (contributors)
+## Verification (contributors)
 
 ```sh
 cd blood
@@ -164,7 +168,7 @@ python3 bench/all_tools.py
 
 ---
 
-## 🩸 Scope and limits
+## Scope and limits
 
 - Linux aarch64 is verified; other platforms are intentionally out of scope for now.
 - `--grep` implements a practical ripgrep-compatible subset, not full PCRE2.
@@ -181,6 +185,6 @@ Contributor guide: [`blood/AGENTS.md`](blood/AGENTS.md).
 
 <div align="center">
 
-### 🩸 fpt — find fast. stay pure.
+### fpt — find fast, stay pure.
 
 </div>
