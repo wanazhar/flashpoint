@@ -83,7 +83,7 @@ priv fn grep_process_data(o: GrepOpts, re: Regex, path: std.bytes.Bytes, raw_dat
     }
 }
 
-priv fn grep_process_file(o: GrepOpts, re: Regex, path: std.bytes.Bytes, prune: Option<ContentIndex>, want_sparse: Vec<Vec<(u64, u64)>>) -> GrepFileResult needs { std.os.Libc } {
+priv fn grep_process_file(o: GrepOpts, re: Regex, path: std.bytes.Bytes, prune: Option<ContentIndex>) -> GrepFileResult needs { std.os.Libc } {
     let empty = GrepFileResult {
         hit: false, searched: false, searched_bytes: 0u64,
         out: std.bytes.Bytes.new(), matched_lines: 0u64, matches: 0u64, bytes_printed: 0u64,
@@ -91,7 +91,7 @@ priv fn grep_process_file(o: GrepOpts, re: Regex, path: std.bytes.Bytes, prune: 
     let cst: std.sys.CStat = std.os.stat_bytes(path.view_of()) catch { std.os.Errno { .. } => return empty }
     let st: std.sys.Stat = std.sys.stat_meta(cst)
     if !(st.kind is std.sys.FileKind.File) { return empty }
-    let result = grep_regular_file(o, re, path, prune, want_sparse, st)
+    let result = grep_regular_file(o, re, path, prune, st)
     if result.searched && result.searched_bytes == st.len {
         result.identity = .Some((st.len, st.modified.ns.to_u64(), st.inode))
     }
@@ -99,7 +99,7 @@ priv fn grep_process_file(o: GrepOpts, re: Regex, path: std.bytes.Bytes, prune: 
 }
 
 priv fn grep_regular_file(o: GrepOpts, re: Regex, path: std.bytes.Bytes, prune: Option<ContentIndex>,
-                          want_sparse: Vec<Vec<(u64, u64)>>, st: std.sys.Stat) -> GrepFileResult needs { std.os.Libc } {
+                          st: std.sys.Stat) -> GrepFileResult needs { std.os.Libc } {
     let empty = GrepFileResult {
         hit: false, searched: false, searched_bytes: 0u64,
         out: std.bytes.Bytes.new(), matched_lines: 0u64, matches: 0u64, bytes_printed: 0u64,
@@ -113,8 +113,8 @@ priv fn grep_regular_file(o: GrepOpts, re: Regex, path: std.bytes.Bytes, prune: 
                 previous = .Some(ei)
                 refresh = false
                 let any_match: bool = false
-                for wi in 0..want_sparse.len() {
-                    if index.entry_may_contain_sparse(ei, want_sparse[wi].view_of()) { any_match = true; break }
+                for lit in re.literals {
+                    if index.entry_may_contain_literal(ei, lit) { any_match = true; break }
                 }
                 if !any_match {
                     return GrepFileResult {
@@ -236,15 +236,6 @@ pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
         }
     }
     let pruned: Option<ContentIndex> = mut_pruned
-    let want_sparse: Vec<Vec<(u64, u64)>> = []
-    if pruned is .Some(_) {
-        for lit in re.literals {
-            let bl = content_pattern_bloom(lit)
-            let sparse: Vec<(u64, u64)> = []
-            for w in 0..128u64 { if bl[w] != 0u64 { sparse.push((w, bl[w])) } }
-            want_sparse.push(sparse)
-        }
-    }
     let width: u64 = if files.len() > 1 && std.tasks.Tasks.width() > 1 { std.num.min(std.tasks.Tasks.width(), 16u64) } else { 1u64 }
     let buckets: Vec<Vec<std.bytes.Bytes>> = Vec.with_capacity(width)
     for _ in 0..width { buckets.push(Vec.with_capacity(files.len() / width + 1u64)) }
@@ -252,12 +243,12 @@ pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
     let mapped: Vec<Vec<GrepFileResult>> = if width > 1u64 {
         std.tasks.par_map(buckets.view_of(), |bucket: Vec<std.bytes.Bytes>| -> Vec<GrepFileResult> {
             let out: Vec<GrepFileResult> = Vec.with_capacity(bucket.len())
-            for path in bucket { out.push(grep_process_file(o, re, path, pruned, want_sparse)) }
+            for path in bucket { out.push(grep_process_file(o, re, path, pruned)) }
             out
         })
     } else {
         let one: Vec<GrepFileResult> = Vec.with_capacity(buckets[0].len())
-        for path in buckets[0] { one.push(grep_process_file(o, re, path, pruned, want_sparse)) }
+        for path in buckets[0] { one.push(grep_process_file(o, re, path, pruned)) }
         [one]
     }
     if pruned is .Some(index) {
