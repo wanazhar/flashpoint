@@ -1,0 +1,357 @@
+/// Regex execution and literal matching.
+namespace fpt
+
+priv fn class_has(tok: Tok, c: u8, ignore_case: bool) -> bool {
+    let c1: u8 = if ignore_case { lower(c) } else { c }
+    let found: bool = false
+    if tok.ranges.len() == 1u64 {
+        let (lo, hi) = tok.ranges[0]
+        if ignore_case {
+            found = c1 >= lower(lo) && c1 <= lower(hi)
+        } else {
+            found = c >= lo && c <= hi
+        }
+        if tok.negate { return !found }
+        return found
+    }
+    for (lo, hi) in tok.ranges {
+        if ignore_case {
+            let lc: u8 = lower(lo)
+            let hc: u8 = lower(hi)
+            if c1 >= lc && c1 <= hc { found = true }
+            else if lower(c) >= lower(lo) && lower(c) <= lower(hi) { found = true }
+        } else if c >= lo && c <= hi {
+            found = true
+        }
+    }
+    if tok.negate { !found } else { found }
+}
+
+priv fn match_one(tok: Tok, text: [u8], pos: u64, ignore_case: bool) -> Option<u64> {
+    match tok.kind {
+        TokKind.Start => {
+            if tok.ch == 255u8 { return .Some(pos) }
+            if pos == 0u64 { .Some(pos) } else { .None }
+        },
+        TokKind.End => if pos == text.len { .Some(pos) } else { .None },
+        TokKind.Boundary => {
+            let before: bool = pos > 0 && is_word(text[pos - 1])
+            let after: bool = pos < text.len && is_word(text[pos])
+            if before != after { .Some(pos) } else { .None }
+        },
+        TokKind.Any => if pos < text.len && text[pos] != '\n' { .Some(pos + 1) } else { .None },
+        TokKind.Lit => {
+            if pos >= text.len { return .None }
+            let a: u8 = if ignore_case { lower(text[pos]) } else { text[pos] }
+            let b: u8 = if ignore_case { lower(tok.ch) } else { tok.ch }
+            if a == b { .Some(pos + 1) } else { .None }
+        },
+        TokKind.Class => {
+            if pos >= text.len { return .None }
+            if class_has(tok, text[pos], ignore_case) { .Some(pos + 1) } else { .None }
+        },
+        TokKind.Digit => if pos < text.len && is_digit(text[pos]) { .Some(pos + 1) } else { .None },
+        TokKind.NonDigit => if pos < text.len && !is_digit(text[pos]) { .Some(pos + 1) } else { .None },
+        TokKind.Word => if pos < text.len && is_word(text[pos]) { .Some(pos + 1) } else { .None },
+        TokKind.NonWord => if pos < text.len && !is_word(text[pos]) { .Some(pos + 1) } else { .None },
+        TokKind.Space => if pos < text.len && is_space(text[pos]) { .Some(pos + 1) } else { .None },
+        TokKind.NonSpace => if pos < text.len && !is_space(text[pos]) { .Some(pos + 1) } else { .None },
+        TokKind.UnicodeLetter => {
+            if pos >= text.len { return .None }
+            let b: u8 = text[pos]
+            if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b >= 128u8 { .Some(pos + 1) } else { .None }
+        },
+        TokKind.UnicodeDigit => {
+            if pos >= text.len { return .None }
+            let b: u8 = text[pos]
+            if (b >= '0' && b <= '9') || b >= 128u8 { .Some(pos + 1) } else { .None }
+        },
+    }
+}
+
+priv fn match_tokens(toks: [Tok], ti: u64, text: [u8], pos: u64, ignore_case: bool) -> Option<u64> {
+    if ti >= toks.len { return .Some(pos) }
+    let tok = toks[ti]
+    if tok.min == 1u64 && tok.max == 1u64 {
+        let next: u64 = match match_one(tok, text, pos, ignore_case) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        return match_tokens(toks, ti + 1, text, next, ignore_case)
+    }
+    let max: u64 = if tok.max == u64.MAX { text.len - pos + 1 } else { tok.max }
+    let count: u64 = 0u64
+    let cur: u64 = pos
+    while count < max {
+        let next_opt = match_one(tok, text, cur, ignore_case)
+        if next_opt is .None { break }
+        let .Some(next) = next_opt else { break }
+        if next == cur { break }
+        count += 1
+        cur = next
+    }
+    if count < tok.min { return .None }
+    let k: u64 = count
+    while k >= tok.min {
+        if match_tokens(toks, ti + 1, text, pos + k, ignore_case) is .Some(end) { return .Some(end) }
+        if k == 0u64 { break }
+        k -= 1
+    }
+    .None
+}
+
+priv fn regex_find(re: Regex, text: [u8], from: u64) -> Option<(u64, u64)> {
+    let start: u64 = from
+    while start <= text.len {
+        let candidate: u64 = if re.first_lit is .Some(ch) {
+            let found: u64 = if re.ignore_case && ch >= 'A' && ch <= 'Z' {
+                std.bytes.find_byte2(text, start, text.len, ch, ch + 32u8)
+            } else if re.ignore_case && ch >= 'a' && ch <= 'z' {
+                std.bytes.find_byte2(text, start, text.len, ch, ch - 32u8)
+            } else {
+                std.bytes.find_byte(text, start, text.len, ch)
+            }
+            if found >= text.len { return .None }
+            found
+        } else { start }
+        if candidate < start { return .None }
+        for alt in re.alts {
+            if match_tokens(alt.view_of(), 0u64, text, candidate, re.ignore_case) is .Some(end) {
+                return .Some((candidate, end))
+            }
+        }
+        if re.first_lit is .None { start += 1 } else { start = candidate + 1 }
+    }
+    .None
+}
+
+priv fn find_literal_from(text: [u8], lit: str, from: u64, ci: bool) -> Option<u64> {
+    if lit.len == 0 { return .Some(from) }
+    if lit.len > text.len { return .None }
+    let first: u8 = lit.byte(0)
+    let f0: u8 = if ci && first >= 'A' && first <= 'Z' { first + 32u8 } else { first }
+    let f1: u8 = if ci && f0 >= 'a' && f0 <= 'z' { f0 - 32u8 } else { f0 }
+    let at0: u64 = from
+    while at0 + lit.len <= text.len {
+        if lit.len >= 2u64 && at0 + 33u64 <= text.len {
+            let v0: simd<u8, 32> = std.simd.u8x32.load(text, at0)
+            let v1: simd<u8, 32> = std.simd.u8x32.load(text, at0 + 1u64)
+            let second: u8 = lit.byte(1)
+            let s0: u8 = if ci && second >= 'A' && second <= 'Z' { second + 32u8 } else { second }
+            let s1: u8 = if ci && s0 >= 'a' && s0 <= 'z' { s0 - 32u8 } else { s0 }
+            let m0: u32 = (v0 == std.simd.u8x32.splat(f0)).bitmask() | (if f1 != f0 { (v0 == std.simd.u8x32.splat(f1)).bitmask() } else { 0u32 })
+            let m1: u32 = (v1 == std.simd.u8x32.splat(s0)).bitmask() | (if s1 != s0 { (v1 == std.simd.u8x32.splat(s1)).bitmask() } else { 0u32 })
+            let mask: u32 = m0 & m1
+            let mut_bits: u32 = mask
+            while mut_bits != 0u32 {
+                let bit: u32 = mut_bits.trailing_zeros()
+                let pos: u64 = at0 + bit.to_u64()
+                mut_bits = mut_bits & (mut_bits - 1u32)
+                if pos + lit.len > text.len { continue }
+                let ok: bool = true
+                for j in 2..lit.len {
+                    let a: u8 = text[pos + j]
+                    let b: u8 = lit.byte(j)
+                    if ci {
+                        let la: u8 = if a >= 'A' && a <= 'Z' { a + 32u8 } else { a }
+                        let lb: u8 = if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+                        if la != lb { ok = false; break }
+                    } else if a != b { ok = false; break }
+                }
+                if ok { return .Some(pos) }
+            }
+            at0 += 32u64
+        } else if at0 + 32u64 <= text.len {
+            let v: simd<u8, 32> = std.simd.u8x32.load(text, at0)
+            let mask: u32 = (v == std.simd.u8x32.splat(f0)).bitmask() | (if f1 != f0 { (v == std.simd.u8x32.splat(f1)).bitmask() } else { 0u32 })
+            let bits: u32 = mask
+            while bits != 0u32 {
+                let bit: u32 = bits.trailing_zeros()
+                let pos: u64 = at0 + bit.to_u64()
+                bits = bits & (bits - 1u32)
+                if pos + lit.len > text.len { continue }
+                let ok: bool = true
+                for j in 1..lit.len {
+                    let a: u8 = text[pos + j]
+                    let b: u8 = lit.byte(j)
+                    if ci {
+                        let la: u8 = if a >= 'A' && a <= 'Z' { a + 32u8 } else { a }
+                        let lb: u8 = if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+                        if la != lb { ok = false; break }
+                    } else if a != b { ok = false; break }
+                }
+                if ok { return .Some(pos) }
+            }
+            at0 += 32u64
+        } else {
+            let pos: u64 = if ci && first >= 'A' && first <= 'Z' {
+                std.bytes.find_byte2(text, at0, text.len, first, first + 32u8)
+            } else if ci && first >= 'a' && first <= 'z' {
+                std.bytes.find_byte2(text, at0, text.len, first, first - 32u8)
+            } else {
+                std.bytes.find_byte(text, at0, text.len, first)
+            }
+            if pos + lit.len > text.len { return .None }
+            let ok: bool = verify_literal_at(text, lit, pos, ci)
+            if ok { return .Some(pos) }
+            at0 = pos + 1u64
+        }
+    }
+    .None
+}
+
+priv fn verify_literal_at(text: [u8], lit: str, pos: u64, ci: bool) -> bool {
+    if pos + lit.len > text.len { return false }
+    for j in 0..lit.len {
+        let a: u8 = text[pos + j]
+        let b: u8 = lit.byte(j)
+        if ci {
+            let la: u8 = if a >= 'A' && a <= 'Z' { a + 32u8 } else { a }
+            let lb: u8 = if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+            if la != lb { return false }
+        } else if a != b { return false }
+    }
+    true
+}
+
+priv fn find_any_literal(text: [u8], lits: [str], from: u64, ci: bool) -> Option<(u64, u64)> {
+    if lits.len() == 0 { return .None }
+    let at0: u64 = from
+    while at0 < text.len {
+        if lits.len() <= 4u64 && at0 + 33u64 <= text.len {
+            let v0: simd<u8, 32> = std.simd.u8x32.load(text, at0)
+            let v1: simd<u8, 32> = std.simd.u8x32.load(text, at0 + 1u64)
+            let mask: u32 = 0u32
+            for k in 0..lits.len() {
+                if lits[k].len == 0 { continue }
+                let first: u8 = lits[k].byte(0)
+                let f0: u8 = if ci && first >= 'A' && first <= 'Z' { first + 32u8 } else { first }
+                let f1: u8 = if ci && f0 >= 'a' && f0 <= 'z' { f0 - 32u8 } else { f0 }
+                let m0: u32 = (v0 == std.simd.u8x32.splat(f0)).bitmask() | (if f1 != f0 { (v0 == std.simd.u8x32.splat(f1)).bitmask() } else { 0u32 })
+                if lits[k].len >= 2u64 {
+                    let second: u8 = lits[k].byte(1)
+                    let s0: u8 = if ci && second >= 'A' && second <= 'Z' { second + 32u8 } else { second }
+                    let s1: u8 = if ci && s0 >= 'a' && s0 <= 'z' { s0 - 32u8 } else { s0 }
+                    let m1: u32 = (v1 == std.simd.u8x32.splat(s0)).bitmask() | (if s1 != s0 { (v1 == std.simd.u8x32.splat(s1)).bitmask() } else { 0u32 })
+                    mask = mask | (m0 & m1)
+                } else {
+                    mask = mask | m0
+                }
+            }
+            let bits: u32 = mask
+            while bits != 0u32 {
+                let bit: u32 = bits.trailing_zeros()
+                let pos: u64 = at0 + bit.to_u64()
+                bits = bits & (bits - 1u32)
+                for k in 0..lits.len() {
+                    if verify_literal_at(text, lits[k], pos, ci) { return .Some((pos, k)) }
+                }
+            }
+            at0 += 32u64
+        } else {
+            let best: u64 = u64.MAX
+            let which: u64 = 0u64
+            for k in 0..lits.len() {
+                let maybe = find_literal_from(text, lits[k], at0, ci)
+                if maybe is .Some(pos) && pos < best {
+                    best = pos
+                    which = k
+                }
+            }
+            if best == u64.MAX { return .None }
+            return .Some((best, which))
+        }
+    }
+    .None
+}
+
+priv fn literal_matches(re: Regex, text: [u8], word: bool) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for lit in re.literals {
+        let from: u64 = 0
+        while from <= text.len {
+            let maybe = find_literal_from(text, lit, from, re.ignore_case)
+            if maybe is .None { break }
+            let .Some(s) = maybe else { break }
+            let e: u64 = s + lit.len
+            let accept: bool = if word {
+                let left_ok: bool = s == 0 || !is_word(text[s - 1])
+                let right_ok: bool = e >= text.len || !is_word(text[e])
+                left_ok && right_ok
+            } else { true }
+            if accept {
+                out.push((s, e))
+                from = if e > s { e } else { e + 1 }
+            } else {
+                from = s + 1
+            }
+        }
+    }
+    out.sort_unstable_by(|a: (u64, u64), b: (u64, u64)| -> Ordering {
+        if a.0 != b.0 { return a.0.cmp(b.0) }
+        a.1.cmp(b.1)
+    })
+    // Drop overlaps while preserving leftmost-first semantics.
+    let picked: Vec<(u64, u64)> = []
+    let last_end: u64 = 0
+    for m in out {
+        if picked.len() == 0 || m.0 >= last_end {
+            picked.push(m)
+            last_end = m.1
+        }
+    }
+    picked
+}
+
+priv fn find_matches(re: Regex, text: [u8], word: bool) -> Vec<(u64, u64)> {
+    if re.all_literal { return literal_matches(re, text, word) }
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    while from <= text.len {
+        let found = regex_find(re, text, from)
+        if found is .None { break }
+        let .Some((s, e)) = found else { break }
+        let accept: bool = if word {
+            let left_ok: bool = s == 0 || !is_word(text[s - 1])
+            let right_ok: bool = e >= text.len || !is_word(text[e])
+            left_ok && right_ok
+        } else { true }
+        if accept {
+            out.push((s, e))
+            from = if e > s { e } else { e + 1 }
+        } else {
+            from = s + 1
+        }
+    }
+    out
+}
+
+priv fn literal_match_exists(re: Regex, text: [u8], word: bool) -> bool {
+    for lit in re.literals {
+        let from: u64 = 0
+        while from <= text.len {
+            let maybe = find_literal_from(text, lit, from, re.ignore_case)
+            if maybe is .None { break }
+            let .Some(pos) = maybe else { break }
+            let end: u64 = pos + lit.len
+            let accept: bool = if word {
+                let left_ok: bool = pos == 0 || !is_word(text[pos - 1])
+                let right_ok: bool = end >= text.len || !is_word(text[end])
+                left_ok && right_ok
+            } else { true }
+            if accept { return true }
+            from = pos + 1
+        }
+    }
+    false
+}
+
+priv fn regex_cross_line_safe(re: Regex) -> bool {
+    for alt in re.alts {
+        for tok in alt {
+            if (tok.kind is TokKind.Start) || (tok.kind is TokKind.End) || (tok.kind is TokKind.Boundary) { return false }
+            if (tok.kind is TokKind.Lit) && tok.ch == '\n' { return false }
+        }
+    }
+    true
+}

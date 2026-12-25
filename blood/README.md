@@ -121,7 +121,13 @@ Measured on Linux aarch64, 2 vCPU, under a loaded shared host. See
 | `flat_filter.blood` | arena-free parallel stdin filtering |
 | `walker.blood` / `walk.blood` | traversal, filters, ignore rules, globs, raw dirents |
 | `paths.blood` | raw byte arena and candidate IDs |
-| `grep.blood` | content search, regex engine, output modes |
+| `grep.blood` | File discovery, parallel search and result aggregation |
+| `grep_options.blood` | Argument translation and option parsing |
+| `grep_compile.blood` | Pattern parsing and compilation |
+| `grep_match.blood` | Regex execution and literal matching |
+| `grep_render.blood` | Line formatting and per-file output selection |
+| `grep_literal.blood` | Literal fast paths for whole files, context and spans |
+| `grep_json.blood` | JSON records and summary statistics |
 | `grep_cache.blood` | validated repeated grep result cache |
 | `filter_cache.blood` | filter cache plus eviction/pruning helpers |
 | `content_index.blood` | trigram Bloom content index |

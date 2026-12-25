@@ -32,7 +32,13 @@ python3 bench/compete.py --blood blood/fpt --corpus bench/corpus/paths-1m.txt --
 | `flat_filter.blood` | Arena-free parallel stdin filtering |
 | `walker.blood` / `walk.blood` | Traversal, filters, ignore rules, globs, raw dirents |
 | `paths.blood` | Raw byte arena and candidate IDs |
-| `grep.blood` | Content search, regex engine, output modes |
+| `grep.blood` | File discovery, parallel search and result aggregation |
+| `grep_options.blood` | Argument translation and option parsing |
+| `grep_compile.blood` | Pattern parsing and compilation |
+| `grep_match.blood` | Regex execution and literal matching |
+| `grep_render.blood` | Line formatting and per-file output selection |
+| `grep_literal.blood` | Literal fast paths for whole files, context and spans |
+| `grep_json.blood` | JSON records and summary statistics |
 | `filter_cache.blood` / `grep_cache.blood` | Warm result caches and eviction |
 | `path_index.blood` / `content_index.blood` | Persistent mmap path index and trigram Bloom index |
 | `daemon.blood` | Unix socket server/client and refresh polling |
