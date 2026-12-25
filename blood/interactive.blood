@@ -9,10 +9,11 @@ priv fn ctrl_c_event(ev: terminal.Event) -> bool {
     false
 }
 
-priv fn drain_results(ch: std.sync.Channel<RankMsg>, mut state: PickerState, mut dirty: bool, mut pending: bool) {
+priv fn drain_results(ch: std.sync.Channel<RankMsg>, mut state: PickerState, mut dirty: bool, mut pending: bool, mut refresh: bool) {
     let n: u64 = 0
     while n < 256 {
         match ch.try_recv() {
+            .Ok(RankMsg.MetadataReady) => { refresh = true },
             .Ok(RankMsg.Ranked { query, hits }) => {
                 if query != state.query() { continue }
                 pending = false
@@ -79,16 +80,7 @@ pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
     picker_paint_grid(mut grid, mut state)
     h.draw(grid)
     let frecency = FrecencyStore.load_for(opts.root)
-    let boosts: Vec<u64> = frecency.boosts(state.paths)
-    if boosts.len() < state.paths.len() {
-        let old_len: u64 = boosts.len()
-        for _ in old_len..state.paths.len() { boosts.push(0u64) }
-    }
-    let git_paths = all_path_bytes(state.paths)
-    let statuses = git_annotations(opts.root, git_paths.view_of())
-    for i in 0..statuses.len() { boosts[i] = boosts[i] + git_status_boost(statuses[i]) }
-    if boosts.len() > 0 { state.apply_rank("", picker_top(state.paths, "", boosts.view_of())) }
-
+    let metadata = std.sync.Channel.new<RankMetadata>(1)
     let pending: bool = false
     let quit: bool = false
     let result_ch = std.sync.Channel.new<RankMsg>(2)
@@ -101,13 +93,28 @@ pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
     let fd: std.os.Fd = std.os.from_raw(0)
     scope {
         let worker = fork {
-            rank_worker(worker_paths, boosts.view_of(), statuses.view_of(), command_ch, result_ch.sink(), waker)
+            rank_worker(worker_paths, metadata, command_ch, result_ch.sink(), waker)
+        }
+        let annotations = fork {
+            let boosts = frecency.boosts(worker_paths)
+            let git_paths = all_path_bytes(worker_paths)
+            let statuses = git_annotations(opts.root, git_paths.view_of())
+            for i in 0..statuses.len() { boosts[i] += git_status_boost(statuses[i]) }
+            // Publish data before waking the UI. Only the UI submits queries.
+            if metadata.try_send(RankMetadata { boosts, statuses }) is .Ok(_) {
+                let _ = result_ch.send(RankMsg.MetadataReady)
+            }
         }
         let preview_task = fork {
             preview_worker(preview_cmd, preview_res.sink(), waker)
         }
         while !quit {
-            drain_results(result_ch, mut state, mut dirty, mut pending)
+            let refresh = false
+            drain_results(result_ch, mut state, mut dirty, mut pending, mut refresh)
+            if refresh {
+                rank_send_latest(command_ch, state.query())
+                pending = true
+            }
             drain_previews(preview_res, mut state, mut dirty)
             request_preview(state, preview_cmd, mut requested_preview)
             if dirty {
@@ -143,9 +150,12 @@ pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
         std.sync.Channel.close(result_ch)
         std.sync.Channel.close(preview_cmd)
         std.sync.Channel.close(preview_res)
+        std.sync.Channel.close(metadata)
+        annotations.cancel()
         worker.cancel()
         preview_task.cancel()
     }
+    std.sync.Channel.release(metadata)
     std.sync.Channel.release(command_ch)
     std.sync.Channel.release(result_ch)
     std.sync.Channel.release(preview_cmd)

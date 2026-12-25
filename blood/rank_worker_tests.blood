@@ -43,13 +43,14 @@ test "only the current result ends fast picker polling" {
     defer std.sync.Channel.release(ch)
     let picker = PickerState.new(move picker_paths(["alpha", "beta"]))
     let _ = picker.handle_key(picker_key('b'))
+    let refresh = false
     let pending: bool = true
     let dirty: bool = false
     let _ = ch.try_send(RankMsg.Ranked { query: "a", hits: [] })
-    drain_results(ch, mut picker, mut dirty, mut pending)
+    drain_results(ch, mut picker, mut dirty, mut pending, mut refresh)
     assert pending && !dirty
     let _ = ch.try_send(RankMsg.Ranked { query: "b", hits: [Ranked { index: 1, score: 2 }] })
-    drain_results(ch, mut picker, mut dirty, mut pending)
+    drain_results(ch, mut picker, mut dirty, mut pending, mut refresh)
     assert !pending && dirty
     assert picker.hits()[0].index == 1
 }
