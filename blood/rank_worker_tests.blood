@@ -79,3 +79,19 @@ test "bounded picker agrees with exhaustive ranking including the overflow hit" 
         for i in 0..initial.len() { assert initial[i].index == i }
     }
 }
+
+test "parallel shards preserve global top hits and normalized candidates" {
+    provide { std.tasks.PoolTasks } {
+        let paths = Paths.with_index_ties()
+        for i in 0..40000u64 {
+            if i == 39999 { let _ = paths.push("café/Z") }
+            else { let _ = paths.push("src/main") }
+        }
+        for query in ["main", "Z", "cafe", "!main", "absent"] {
+            let expected = rank(paths, query)
+            let got = rank_parallel(paths, query, [])
+            assert got.len() == std.num.min(expected.len(), RANK_LIMIT)
+            for i in 0..got.len() { assert got[i].index == expected[i].index }
+        }
+    }
+}
