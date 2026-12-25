@@ -1,14 +1,37 @@
 #!/usr/bin/env bash
-# Build a release binary and package the current host platform artifact.
+# Build and verify a local release archive for the current platform.
 set -euo pipefail
 cd "$(dirname "$0")"
 export PATH="$HOME/.blood/bin:$PATH"
 BLOOD_PKG_ALLOW_LOCAL=1 blood build --release --opt 3 --lto thin -o fpt
-version="0.1.0"
+version=$(awk -F'"' '/^[[:space:]]*version:/ { print $2 }' package.blood)
+test -n "$version"
+test "$(./fpt --version)" = "fpt $version"
 os="$(uname -s | tr '[:upper:]' '[:lower:]')"
 arch="$(uname -m)"
 name="fpt-${version}-${os}-${arch}"
 mkdir -p dist
-tar -czf "dist/${name}.tar.gz" fpt README.md PERFORMANCE.md COMPATIBILITY.md CHANGELOG.md fpt.1 install.sh integrations
-sha256sum "dist/${name}.tar.gz" | tee "dist/${name}.sha256"
-echo "packaged dist/${name}.tar.gz"
+stage=$(mktemp -d dist/.release.XXXXXXXX)
+trap 'rm -rf "$stage"' EXIT
+tar -czf "$stage/$name.tar.gz" fpt README.md PERFORMANCE.md COMPATIBILITY.md CHANGELOG.md fpt.1 install.sh integrations
+(
+  cd "$stage"
+  sha256sum "$name.tar.gz" > "$name.sha256"
+  sha256sum -c "$name.sha256"
+  mkdir unpacked
+  tar -xzf "$name.tar.gz" -C unpacked
+  prefix="$PWD/install test"
+  PREFIX="$prefix" ./unpacked/install.sh
+  cmp ../../fpt "$prefix/bin/fpt"
+  cmp ../../fpt.1 "$prefix/share/man/man1/fpt.1"
+  test "$("$prefix/bin/fpt" --version)" = "fpt $version"
+  test "$(printf 'alpha\nbeta\n' | "$prefix/bin/fpt" --no-cache --filter beta)" = beta
+  for shell in bash zsh fish; do
+    file="$prefix/share/fpt/completions/fpt.$shell"
+    if [[ "${FPT_CHECK_SHELLS:-0}" == 1 ]]; then "$shell" -n "$file"; fi
+    test -s "$file"
+    "$prefix/bin/fpt" --completions "$shell" | cmp - "$file"
+  done
+)
+mv "$stage/$name.tar.gz" "$stage/$name.sha256" dist/
+echo "verified dist/$name.tar.gz"

@@ -57,6 +57,16 @@ Follow symlinks without loops.
 .TP
 .B \-\-git-status
 Annotate results with native git status.
+.TP
+.B \-\-status STATUS, \-\-changed
+Filter by changed, modified, staged, untracked, deleted or clean status.
+Changed, staged and deleted searches include missing tracked paths.
+.TP
+.B \-\-mcp
+Serve find_files and grep over standard input and output.
+.TP
+.B \-\-init SHELL
+Print path and history widgets for bash, zsh or fish.
 .SH ENVIRONMENT
 .TP
 .B FPT_NO_CACHE=1
