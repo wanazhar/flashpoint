@@ -14,6 +14,11 @@
 | JSON output | `begin`, `match`, `end`, and `summary` records compatible with tested fixtures |
 | Interactive picker | Async ranking and previews, multi-select, help, mouse, and preview scrolling |
 | Git status | Native `.git/index` v2/v3 plus worktree metadata: staged additions, modifications, deletions and type changes against `HEAD` from loose or packed objects; worktree modifications, deletions, type changes, and untracked files |
+| Git ranking and filters | Changed, staged, untracked, and modified paths rank ahead; `--status`, `--changed`, and picker `status:` tokens filter results; `Ctrl-G` cycles picker status filters |
+| Picker query tokens | Nucleo-style fuzzy atoms plus `status:`, `*.ext`, and `/path/` filters |
+| Shell integration | `--init bash|zsh|fish` emits path selection, history search, and completion snippets |
+| Config and presets | `$XDG_CONFIG_HOME/fpt/config` key/value defaults and `--preset files|changed|all|git` |
+| MCP | Stdio MCP server with `find_files` and `grep`, cursor pagination, and context lines |
 | Shell completions | Bash, zsh, fish, and PowerShell |
 | Daemon | Unix socket, validated snapshot refresh by polling, silent client fallback |
 | Platforms | Linux aarch64 verified; other platforms are intentionally out of scope for now |

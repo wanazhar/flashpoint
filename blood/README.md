@@ -78,23 +78,31 @@ fpt --completions SHELL    emit bash, zsh, fish, or PowerShell completions
     result-cache directory is limited to 64 MiB by default, with
     `FPT_CACHE_MAX_BYTES` overriding the cap.
 - `--preset files|changed|all|git` applies built-in defaults.
-- `$XDG_CONFIG_HOME/fpt/config` accepts `hidden`, `no_ignore`, `git_status`, `preset`, and `status` key/value defaults.
+- `$XDG_CONFIG_HOME/fpt/config` accepts `hidden`, `no_ignore`, `git_status`,
+  `preset`, and `status` key/value defaults.
+- `--status changed|modified|staged|untracked|deleted|clean` filters path
+  results; changed files rank ahead of clean files.
 - `--no-cache` and `FPT_NO_CACHE=1` bypass result caches. `--no-index` bypasses
   the path index and daemon for path search; `--hidden`, filters, and other
   non-default walk settings also bypass them.
 
 ### Daemon, picker, and git
 
-- `--mcp` runs a stdio MCP server exposing `find_files` and `grep`.
+- `--mcp` runs a stdio MCP server exposing `find_files` and `grep` with
+  cursor pagination and grep context lines.
+- The picker accepts `status:`, `*.ext`, and `/path/` query tokens and cycles
+  git status filters with `Ctrl-G`.
+- `--init bash|zsh|fish` emits path selection, history search, and completion
+  shell integration snippets.
 - `--serve` serves ranked paths over a Unix socket from a validated snapshot
   index, refreshes stale directory stamps by polling, and falls back silently
   when no daemon is available.
 - The interactive picker provides asynchronous ranking and preview workers,
   newest-query coalescing, stable multi-select IDs, help, raw-byte selection
   output, mouse input, and preview scrolling (`Ctrl-E` / `Ctrl-Y`).
-- Git annotations are parsed natively from `.git/index` plus worktree metadata
-  (`M`, `D`, `T`, `?`); the parser also recognizes `S`, `MS`, `R`, `C`, `I`,
-  and `U`. Staged-vs-`HEAD` object and packfile decoding is not yet implemented.
+- Git annotations compare `.git/index` with `HEAD` and worktree metadata for
+  staged and worktree modifications, deletions, type changes, and untracked
+  files. HEAD trees are read from loose objects and packfiles including deltas.
 - No shelling out: Blood sources contain no `std.sys.command`, `run_bytes`, or
   `Process.run` calls.
 
@@ -134,6 +142,8 @@ Measured on Linux aarch64, 2 vCPU, under a loaded shared host. See
 | File | Responsibility |
 |---|---|
 | `main.blood` | CLI grammar, mode dispatch, output, exit status |
+| `config.blood` / `init_script.blood` | configuration defaults, presets, shell snippets |
+| `mcp.blood` | stdio MCP server and paginated search tools |
 | `matcher.blood` / `unicode_normalize.blood` | query atoms, normalization, ranking |
 | `flat_filter.blood` | arena-free parallel stdin filtering |
 | `walker.blood` / `walk.blood` | traversal, filters, ignore rules, globs, raw dirents |
@@ -150,7 +160,7 @@ Measured on Linux aarch64, 2 vCPU, under a loaded shared host. See
 | `content_index.blood` / `content_refresh.blood` | trigram Bloom index and atomic updates |
 | `path_index.blood` / `path_refresh.blood` | mmap path index, freshness stamps and incremental refresh |
 | `daemon.blood` | socket server/client and polling refresh |
-| `git_status.blood` | native git index/worktree annotations |
+| `git_status.blood` / `git_objects.blood` | native git status annotations and HEAD object reader |
 | `picker.blood` / `grid_picker.blood` / `interactive.blood` | picker state, rendering, event loop |
 | `terminal.blood` | raw mode, grid rendering, ANSI/key/mouse decoding |
 | `preview.blood` / `preview_worker.blood` | bounded preview loading |

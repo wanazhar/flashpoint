@@ -23,6 +23,7 @@ python3 bench/regex_diff.py --blood blood/fpt --seed 173 --cases 250
 python3 bench/picker_pty.py --blood blood/fpt
 python3 bench/cache_stress.py --blood blood/fpt --steps 50
 python3 bench/daemon_stress.py --blood blood/fpt --rounds 20
+python3 bench/mcp_smoke.py --blood blood/fpt
 python3 bench/compete.py --blood blood/fpt --corpus bench/corpus/paths-1m.txt --grep-root /usr/include
 ```
 
@@ -49,7 +50,9 @@ For release measurements, see `PERFORMANCE.md` for the edit workload and
 | `path_index.blood` / `path_refresh.blood` | Persistent mmap path index and shallow refresh |
 | `content_index.blood` / `content_refresh.blood` / `content_delta.blood` | Trigram Bloom index and incremental publication |
 | `daemon.blood` | Unix socket server/client and refresh polling |
-| `git_status.blood` | Native git index/worktree annotations |
+| `git_status.blood` / `git_objects.blood` | Native git status annotations and HEAD object reader |
+| `config.blood` / `init_script.blood` | Config defaults, presets, and shell integration |
+| `mcp.blood` | Stdio MCP server |
 | `picker.blood`, `grid_picker.blood`, `interactive.blood`, `terminal.blood` | Interactive picker |
 | `preview.blood`, `preview_worker.blood`, `rank_worker.blood`, `picker_rank.blood` | Async previews/ranking |
 | `frecency.blood`, `completions.blood`, `globs.blood` | Supporting features |
