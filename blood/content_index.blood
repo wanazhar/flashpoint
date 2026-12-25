@@ -87,7 +87,8 @@ pub fn build_content_index(root: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std
     if out_path.len == 0 { return 0u64 }
     let base = content_index_base()
     std.sys.Fs.make_dir_all(base) ?? return 0u64
-    let paths = collect(root, WalkConfig.new(), false)
+    let prefixed: bool = root.len() > 0 && !std.bytes.eq(root.view_of(), b".")
+    let paths = collect(root, WalkConfig.new(), prefixed)
     let payload = std.bytes.Bytes.with_capacity(256u64)
     payload.push_str(CONTENT_INDEX_MAGIC)
     let root_st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(root.view_of())) catch { std.sys.IoError { .. } => return 0u64 }
@@ -96,7 +97,7 @@ pub fn build_content_index(root: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std
     let count: u64 = 0
     for i in 0..paths.len() {
         let rel: [u8] = paths.get(i)
-        let full = full_path(root.view_of(), rel)
+        let full: std.bytes.Bytes = if prefixed { std.bytes.Bytes.from_vec(rel.to_vec()) } else { full_path(root.view_of(), rel) }
         let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(full.view_of())) catch { std.sys.IoError { .. } => continue }
         if !(st.kind is std.sys.FileKind.File) { continue }
         let data = std.sys.Fs.read_os(std.path.OsPath.from_bytes(full.view_of())) catch { std.sys.IoError { .. } => continue }
@@ -152,11 +153,15 @@ pub fn load_content_index(root: std.bytes.Bytes) -> Option<ContentIndex> needs {
             bloom[w] = load_u64(bytes, at) ?? return .None
             at += 8
         }
-        let full = full_path(root.view_of(), rel.view_of())
+        let prefixed: bool = root.len() > 0 && !std.bytes.eq(root.view_of(), b".")
+        let full: std.bytes.Bytes = if prefixed { rel.clone() } else { full_path(root.view_of(), rel.view_of()) }
         let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(full.view_of())) catch { std.sys.IoError { .. } => return .None }
         if st.len != len || st.modified.ns.to_u64() != mtime { return .None }
         entries.push(ContentEntry { path: rel, len, mtime, bloom })
     }
+    entries.sort_unstable_by(|a: ContentEntry, b: ContentEntry| -> Ordering {
+        std.bytes.cmp(a.path.view_of(), b.path.view_of())
+    })
     .Some(ContentIndex { entries, root_mtime })
 }
 
@@ -166,14 +171,23 @@ priv fn load_u64(data: [u8], at: u64) -> Option<u64> {
 }
 
 pub fn ContentIndex.find(c: ContentIndex, path: [u8]) -> Option<ContentEntry> {
-    for entry in c.entries {
-        if std.bytes.eq(entry.path.view_of(), path) {
+    let lo: u64 = 0u64
+    let hi: u64 = c.entries.len()
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let entry = c.entries[mid]
+        let ord: Ordering = std.bytes.cmp(entry.path.view_of(), path)
+        if ord is Ordering.Equal {
             return .Some(ContentEntry {
                 path: entry.path.clone(),
                 len: entry.len,
                 mtime: entry.mtime,
                 bloom: entry.bloom,
             })
+        } else if ord is Ordering.Less {
+            lo = mid + 1u64
+        } else {
+            hi = mid
         }
     }
     .None

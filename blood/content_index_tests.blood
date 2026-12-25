@@ -21,7 +21,9 @@ test "content index builds validates and finds entries" {
         let loaded = load_content_index(root)
         assert loaded is .Some(_)
         let .Some(index) = loaded else { return }
-        let b_any = std.bytes.Bytes.from_vec(std.bytes.of_str("a.txt"))
+        let b_any = std.bytes.Bytes.with_capacity(tmp.path().len + 6u64)
+        b_any.push_str(tmp.path())
+        b_any.push_str("/a.txt")
         let .Some(entry) = index.find(b_any.view_of()) else { assert false; return }
         assert content_bloom_may_contain(entry.bloom, content_pattern_bloom("main"))
         assert !content_bloom_may_contain(entry.bloom, content_pattern_bloom("zzzz"))

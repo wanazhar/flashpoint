@@ -534,6 +534,7 @@ struct GrepOpts {
     max_count: u64 = 0u64,
     glob_includes: Vec<str> = [],
     glob_excludes: Vec<str> = [],
+    no_cache: bool = false,
 }
 
 priv fn arg_str(arg: std.bytes.Bytes) -> str {
@@ -583,7 +584,8 @@ priv fn parse_grep_opts(args: Vec<std.bytes.Bytes>) -> GrepOpts {
             }
             continue
         }
-        if std.bytes.eq(raw, b"--cache") || std.bytes.eq(raw, b"--no-cache") { continue }
+        if std.bytes.eq(raw, b"--cache") { continue }
+        if std.bytes.eq(raw, b"--no-cache") { o.no_cache = true; continue }
         if std.bytes.eq(raw, b"-e") || std.bytes.eq(raw, b"--regexp") {
             if i < args.len() { o.patterns.push(arg_str(args[i])); i += 1 }
             continue
@@ -1194,15 +1196,7 @@ struct GrepFileResult {
     bytes_printed: u64,
 }
 
-priv fn grep_process_file(o: GrepOpts, re: Regex, path: std.bytes.Bytes) -> GrepFileResult needs { std.sys.Fs } {
-    let empty = GrepFileResult {
-        hit: false, searched: false, searched_bytes: 0u64,
-        out: std.bytes.Bytes.new(), matched_lines: 0u64, matches: 0u64, bytes_printed: 0u64,
-    }
-    let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(path.view_of())) catch { std.sys.IoError { .. } => return empty }
-    if !(st.kind is std.sys.FileKind.File) { return empty }
-    let data = std.sys.Fs.read_os(std.path.OsPath.from_bytes(path.view_of())) catch { std.sys.IoError { .. } => return empty }
-    let raw_data: [u8] = data.view_of()
+priv fn grep_process_data(o: GrepOpts, re: Regex, path: std.bytes.Bytes, raw_data: [u8]) -> GrepFileResult {
     let out = std.bytes.Bytes.new()
     if file_has_nul(raw_data) {
         if o.paths.len() == 1 && is_file_root(o, path.view_of()) {
@@ -1234,6 +1228,33 @@ priv fn grep_process_file(o: GrepOpts, re: Regex, path: std.bytes.Bytes) -> Grep
     }
 }
 
+priv fn grep_process_file(o: GrepOpts, re: Regex, path: std.bytes.Bytes) -> GrepFileResult needs { std.sys.Fs } {
+    let empty = GrepFileResult {
+        hit: false, searched: false, searched_bytes: 0u64,
+        out: std.bytes.Bytes.new(), matched_lines: 0u64, matches: 0u64, bytes_printed: 0u64,
+    }
+    let os_path = std.path.OsPath.from_bytes(path.view_of())
+    let st = std.sys.Fs.stat_os(os_path) catch { std.sys.IoError { .. } => return empty }
+    if !(st.kind is std.sys.FileKind.File) { return empty }
+    if st.len >= 65_536u64 {
+        let mapped: Option<std.ReadMap> = try {
+            Option.Some { value: std.sys.Fs.mmap_ro_os(os_path)? }
+        } catch {
+            std.sys.IoError { .. } => Option.None {},
+        }
+        match mapped {
+            .Some(map) => {
+                let result = grep_process_data(o, re, path, map.view_of())
+                let _ = map.close() catch { std.os.Errno { .. } => () }
+                return result
+            },
+            .None => {},
+        }
+    }
+    let data = std.sys.Fs.read_os(os_path) catch { std.sys.IoError { .. } => return empty }
+    grep_process_data(o, re, path, data.view_of())
+}
+
 pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc, std.tasks.Tasks }
 {
@@ -1248,21 +1269,51 @@ pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
         std.sys.Stdio.eprintln("fpt: --grep requires a pattern")
         return .Some(2)
     }
+    let cache_ok: bool = !o.no_cache && o.paths.len() == 1 && !o.hidden && !o.no_ignore && o.glob_includes.len() == 0 && o.glob_excludes.len() == 0
+    let cache_root: std.bytes.Bytes = if cache_ok { o.paths[0].clone() } else { std.bytes.Bytes.new() }
+    if cache_ok {
+        let maybe_dir: Option<std.sys.Stat> = try { Option.Some { value: std.sys.Fs.stat_os(std.path.OsPath.from_bytes(cache_root.view_of()))? } } catch { std.sys.IoError { .. } => Option.None {} }
+        let is_dir: bool = maybe_dir is .Some(st) && st.kind is std.sys.FileKind.Dir
+        if is_dir {
+            if grep_cache_lookup(raw, cache_root) is .Some(cached) {
+                let (cached_out, cached_status) = cached
+                if !o.quiet {
+                    try {
+                        let _ = std.sys.Stdio.write_out_or_broken_pipe(cached_out.view_of())?
+                    } catch {
+                        std.sys.IoError { .. } => return .Some(0),
+                    }
+                }
+                if cached_status == 0u8 { return .Some(1) }
+                return .Some(0)
+            }
+        }
+    }
     let re = compile_patterns(o)
     let files: Vec<std.bytes.Bytes> = []
     collect_search_files(o, mut files)
-    let pruned: Option<ContentIndex> = if o.literal && o.patterns.len() == 1 && o.patterns[0].len >= 3 && !o.invert && o.paths.len() == 1 {
+    let prune_possible: bool = re.all_literal && re.literals.len() > 0 && !o.invert && o.paths.len() == 1
+    let has_short_literal: bool = false
+    for lit in re.literals { if lit.len < 3 { has_short_literal = true } }
+    let pruned: Option<ContentIndex> = if prune_possible && !has_short_literal {
         load_content_index(o.paths[0])
     } else {
         Option.None {}
     }
-    let want_bloom: [u64; 4] = if o.patterns.len() == 1 { content_pattern_bloom(o.patterns[0]) } else { [0u64; 4] }
+    let want_blooms: Vec<[u64; 4]> = []
+    if pruned is .Some(_) {
+        for lit in re.literals { want_blooms.push(content_pattern_bloom(lit)) }
+    }
     let kept: Vec<std.bytes.Bytes> = []
     for path in files {
         let keep: bool = true
         if pruned is .Some(index) {
             if index.find(path.view_of()) is .Some(entry) {
-                if !content_bloom_may_contain(entry.bloom, want_bloom) { keep = false }
+                let any_match: bool = false
+                for wb in want_blooms {
+                    if content_bloom_may_contain(entry.bloom, wb) { any_match = true; break }
+                }
+                if !any_match { keep = false }
             }
         }
         if keep { kept.push(path.clone()) }
@@ -1303,6 +1354,16 @@ pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
     }
     if o.json {
         emit_summary(mut out, bytes_searched, bytes_printed, matched_lines_total, matches_total, searches, with_match)
+    }
+    if cache_ok {
+        let maybe_dir: Option<std.sys.Stat> = try { Option.Some { value: std.sys.Fs.stat_os(std.path.OsPath.from_bytes(cache_root.view_of()))? } } catch { std.sys.IoError { .. } => Option.None {} }
+        let is_dir: bool = maybe_dir is .Some(st) && st.kind is std.sys.FileKind.Dir
+        if is_dir {
+            if load_index(cache_root, false, index_cache_base()) is .None {
+                let _ = build_index(cache_root, false, index_cache_base())
+            }
+            grep_cache_store(raw, cache_root, files.view_of(), if any { 1u8 } else { 0u8 }, out.view_of())
+        }
     }
     if !o.quiet {
         try {

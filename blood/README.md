@@ -38,7 +38,8 @@ Also implemented:
 - Time-budgeted fuzzy content search (`--fuzzy-grep`) with multi-term, syntax-aware, normalization-aware scoring, raw `path:line:text` output, binary skipping, and index-backed file candidates.
 - Resident Unix-socket daemon (`--serve`) serving ranked paths from a validated snapshot index, with nonblocking listener polling that refreshes stale directory stamps and automatic client fallback.
 - Persistent memory-mapped path index with `--index`/`--refresh`, `--forget`, `--info`, `--no-index`, and `--index-local` (`FPT_INDEX_LOCAL`); automatically used by default-config search and the interactive picker when fresh.
-- Native trigram Bloom content index built by `--index`, pruned during literal `--grep` searches, and managed by `--info`/`--forget` along with the filter result cache.
+- Native trigram Bloom content index built by `--index`, pruned during literal `--grep` searches, and managed by `--info`/`--forget` along with the filter and grep result caches.
+- Validated repeated `--grep` result cache keyed by invocation and guarded by path-index freshness plus per-file length, mtime, and inode checks; `--no-cache` and `FPT_NO_CACHE=1` bypass it.
 - `-0`/`--null`, `--json-lines`, `--no-cache`, `--help`, and `--version`.
 - Git status annotations from one raw-byte `git status --porcelain=v1 -z` subprocess per search (`M`, `S`, `MS`, `D`, `R`, `C`, `?`, `I`, `U`, `T`).
 - Interactive query editing, navigation, ranked results, stable multi-select IDs, help, asynchronous bounded file previews, background ranking, and raw-byte accept/cancel output.
@@ -93,6 +94,7 @@ Run `./release.sh` to build a release binary, tar the current host artifact, and
 - `fuzzy_grep.blood`: timed fuzzy line scanning and raw output.
 - `flat_filter.blood`: arena-free flat scanning, greedy ranking, and parallel chunks.
 - `filter_cache.blood`: content- and file-identity-addressed warm caching.
+- `grep_cache.blood`: validated repeated content-search result cache.
 - `globs.blood`: upfront glob syntax validation.
 - `git_status.blood`: raw-byte porcelain status parsing and batch annotations.
 - `path_index.blood`: memory-mapped persistent path index with directory and ignore-file freshness stamps.

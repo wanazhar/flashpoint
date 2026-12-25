@@ -1,0 +1,116 @@
+/// Validated repeated-search result cache for `--grep`.
+namespace fpt
+
+priv const GREP_CACHE_MAGIC: str = "FPGREP01"
+
+pub fn grep_cache_base() -> str needs { std.sys.Env } {
+    let base: str = match std.sys.Env.var("XDG_CACHE_HOME") {
+        .Some(path) if path.len > 0 => path,
+        _ => {
+            let home: str = std.sys.Env.var("HOME") ?? ""
+            if home.len == 0 { return "" }
+            std.path.join(home, ".cache")
+        },
+    }
+    std.path.join(base, "fpt/grep-v1")
+}
+
+pub fn grep_cache_path(raw_args: [std.bytes.Bytes], root: std.bytes.Bytes) -> str needs { std.sys.Env, std.sys.Fs } {
+    let base = grep_cache_base()
+    if base.len == 0 { return "" }
+    let canonical: str = try {
+        std.sys.Fs.resolve(std.text.from_utf8_lossy(root.view_of()))?
+    } catch {
+        std.sys.IoError { .. } => std.text.from_utf8_lossy(root.view_of()),
+    }
+    let h = std.hash.Blake3.new()
+    h.update("fpt-grep-cache-v1\0")
+    h.update(canonical)
+    let sep: [u8; 1] = [0u8]
+    h.update(sep)
+    for arg in raw_args {
+        let bytes: [u8] = arg.view_of()
+        let lenbuf: [u8; 8] = [0u8; 8]
+        std.bytes.store_u64_le_slice(mut lenbuf, 0u64, bytes.len)
+        h.update(lenbuf)
+        h.update(bytes)
+    }
+    std.path.join(base, std.enc.hex_32(h.finish()))
+}
+
+priv fn append_u64(mut out: std.bytes.Bytes, v: u64) {
+    out.push_u64_le(v)
+}
+
+priv fn cache_read_u64(data: [u8], at: u64) -> Option<u64> {
+    if at + 8 > data.len { return .None }
+    .Some(std.bytes.load_u64_le(data, at))
+}
+
+/// Return cached `(output, status)` only when the path-index snapshot and every
+/// cached file identity still match. Any mismatch is a miss.
+pub fn grep_cache_lookup(raw_args: [std.bytes.Bytes], root: std.bytes.Bytes) -> Option<(std.bytes.Bytes, u8)>
+    needs { std.sys.Env, std.sys.Fs }
+{
+    let path = grep_cache_path(raw_args, root)
+    if path.len == 0 { return .None }
+    if load_index(root, false, index_cache_base()) is .None { return .None }
+    let data: Vec<u8> = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return .None }
+    let bytes: [u8] = data.view_of()
+    if bytes.len < 8 + 1 + 8 + 8 || !std.bytes.eq(bytes[0..8], b"FPGREP01") { return .None }
+    let status: u8 = bytes[8]
+    let at: u64 = 9u64
+    let out_len: u64 = cache_read_u64(bytes, at) ?? return .None
+    at += 8u64
+    if out_len > bytes.len - at { return .None }
+    let output: std.bytes.Bytes = std.bytes.Bytes.from_vec(bytes[at..at + out_len].to_vec())
+    at += out_len
+    let file_count: u64 = cache_read_u64(bytes, at) ?? return .None
+    at += 8u64
+    for _ in 0..file_count {
+        let plen: u64 = cache_read_u64(bytes, at) ?? return .None
+        at += 8u64
+        if plen > bytes.len - at { return .None }
+        let file_path: [u8] = bytes[at..at + plen]
+        at += plen
+        let len: u64 = cache_read_u64(bytes, at) ?? return .None
+        at += 8u64
+        let mtime: u64 = cache_read_u64(bytes, at) ?? return .None
+        at += 8u64
+        let inode: u64 = cache_read_u64(bytes, at) ?? return .None
+        at += 8u64
+        let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(file_path)) catch { std.sys.IoError { .. } => return .None }
+        if st.len != len || st.modified.ns.to_u64() != mtime || st.inode != inode { return .None }
+    }
+    .Some((output, status))
+}
+
+pub fn grep_cache_store(raw_args: [std.bytes.Bytes], root: std.bytes.Bytes, files: [std.bytes.Bytes], status: u8, output: [u8])
+    needs { std.sys.Env, std.sys.Fs }
+{
+    let path = grep_cache_path(raw_args, root)
+    if path.len == 0 { return }
+    let base = grep_cache_base()
+    std.sys.Fs.make_dir_all(base) ?? return
+    let payload: std.bytes.Bytes = std.bytes.Bytes.with_capacity(output.len + 64u64)
+    payload.push_str(GREP_CACHE_MAGIC)
+    payload.push_byte(status)
+    append_u64(mut payload, output.len)
+    payload.push_bytes(output)
+    let entries: std.bytes.Bytes = std.bytes.Bytes.with_capacity(files.len() * 48u64)
+    let count: u64 = 0u64
+    for file in files {
+        let p: [u8] = file.view_of()
+        let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(p)) catch { std.sys.IoError { .. } => return }
+        if !(st.kind is std.sys.FileKind.File) { continue }
+        count += 1
+        append_u64(mut entries, p.len)
+        entries.push_bytes(p)
+        append_u64(mut entries, st.len)
+        append_u64(mut entries, st.modified.ns.to_u64())
+        append_u64(mut entries, st.inode)
+    }
+    append_u64(mut payload, count)
+    payload.push_bytes(entries.view_of())
+    std.sys.Fs.write_atomic(path, payload.view_of()) ?? return
+}

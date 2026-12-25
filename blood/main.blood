@@ -334,6 +334,7 @@ priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
         RunMode.Forget => {
             let _ = forget_index(opts.root, false, index_cache_for(opts))
             let _ = cache_dir_clear(filter_cache_base())
+            let _ = cache_dir_clear(grep_cache_base())
             let _ = content_index_forget(opts.root)
             0
         },
@@ -347,6 +348,8 @@ priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
             }
             let (fc, fb) = cache_dir_stats(filter_cache_base())
             out.push_str("filter-cache files=${fc} bytes=${fb}\n")
+            let (gc, gb) = cache_dir_stats(grep_cache_base())
+            out.push_str("grep-cache files=${gc} bytes=${gb}\n")
             let (cc, cb) = content_index_stats(opts.root)
             out.push_str("content-index files=${cc} bytes=${cb}\n")
             0
