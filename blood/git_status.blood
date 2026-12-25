@@ -186,10 +186,41 @@ priv fn file_kind_type(kind: std.sys.FileKind) -> u8 {
     0u8
 }
 
-/// Native git status annotations from `.git/index` plus filesystem metadata.
-/// Handles tracked modifications, deletions, type changes, and untracked files.
+priv fn same_sha(a: [u8; 20], b: [u8; 20]) -> bool {
+    for j in 0..20u64 { if a[j] != b[j] { return false } }
+    true
+}
+
+priv fn local_status(e: GitIndexEntry, work_path: std.bytes.Bytes, work_stat: Option<std.sys.Stat>) -> GitStatus needs { std.sys.Fs } {
+    let .Some(st) = work_stat else { return .Deleted }
+    let itype: u8 = index_mode_type(e.mode)
+    let wtype: u8 = file_kind_type(st.kind)
+    if itype != 0u8 && wtype != 0u8 && itype != wtype { return .TypeChange }
+    if wtype != 1u8 { return .None }
+    if st.len != e.size { return .Modified }
+    let mns: i64 = st.modified.ns
+    let msec: i64 = mns / 1_000_000_000i64
+    let mnsec: i64 = mns % 1_000_000_000i64
+    let same_time: bool = msec.to_u32() == e.mtime_s && mnsec.to_u32() == e.mtime_ns
+    if same_time { return .None }
+    let data = std.sys.Fs.read_os(std.path.OsPath.from_bytes(work_path.view_of())) catch { std.sys.IoError { .. } => return .Modified }
+    let h = std.crypto.Sha1.new()
+    h.update(b"blob ")
+    let len_text: str = "${data.len()}"
+    h.update(std.bytes.of_str(len_text).view_of())
+    let nul: [u8; 1] = [0u8]
+    h.update(nul)
+    h.update(data.view_of())
+    let digest: [u8; 20] = h.finish()
+    if same_sha(digest, e.sha1) { return .None }
+    .Modified
+}
+
+/// Native git status annotations from `.git/index`, HEAD, and filesystem metadata.
+/// Handles staged additions, modifications, deletions and type changes as well as
+/// worktree modifications, deletions and untracked files.
 pub fn git_annotations(root: std.bytes.Bytes, paths: [std.bytes.Bytes]) -> Vec<GitStatus>
-    needs { std.sys.Fs }
+    needs { std.sys.Fs, std.os.Libc }
 {
     if paths.len == 0 { return [] }
     let layout = find_git_layout(root)
@@ -197,6 +228,7 @@ pub fn git_annotations(root: std.bytes.Bytes, paths: [std.bytes.Bytes]) -> Vec<G
     let index_path: std.bytes.Bytes = join_git_path(git_dir.view_of(), b"index")
     let index_data = std.sys.Fs.read_os(std.path.OsPath.from_bytes(index_path.view_of())) catch { std.sys.IoError { .. } => return [] }
     let index = parse_git_index(index_data.view_of())
+    let head = git_head_tree(git_dir)
     let out: Vec<GitStatus> = Vec.with_capacity(paths.len)
     for path in paths {
         let git_path: std.bytes.Bytes = if prefix.len() > 0 {
@@ -211,44 +243,29 @@ pub fn git_annotations(root: std.bytes.Bytes, paths: [std.bytes.Bytes]) -> Vec<G
         let work_path: std.bytes.Bytes = join_git_path(root_canonical.view_of(), path.view_of())
         let work_stat: Option<std.sys.Stat> = try { Option.Some { value: std.sys.Fs.stat_os(std.path.OsPath.from_bytes(work_path.view_of()))? } } catch { std.sys.IoError { .. } => Option.None {} }
         let entry = index.get_cloned(git_path.view_of().to_vec())
+        let head_entry = head.get_cloned(git_path.view_of().to_vec())
+        let local: GitStatus = .None
         if entry is .Some(e) {
-            let .Some(st) = work_stat else {
-                out.push(.Deleted)
-                continue
-            }
-            let itype: u8 = index_mode_type(e.mode)
-            let wtype: u8 = file_kind_type(st.kind)
-            if itype != 0u8 && wtype != 0u8 && itype != wtype {
-                out.push(.TypeChange)
-                continue
-            }
-            if wtype == 1u8 {
-                if st.len != e.size {
-                    out.push(.Modified)
-                    continue
-                }
-                let mns: i64 = st.modified.ns
-                let msec: i64 = mns / 1_000_000_000i64
-                let mnsec: i64 = mns % 1_000_000_000i64
-                let same_time: bool = msec.to_u32() == e.mtime_s && mnsec.to_u32() == e.mtime_ns
-                if same_time {
-                    out.push(.None)
-                    continue
-                }
-                let data = std.sys.Fs.read_os(std.path.OsPath.from_bytes(work_path.view_of())) catch { std.sys.IoError { .. } => {
-                    out.push(.Modified)
-                    continue
-                } }
-                let h = std.crypto.Sha1.new()
-                h.update(data.view_of())
-                let digest: [u8; 20] = h.finish()
-                let same: bool = for j in 0..20u64 { if digest[j] != e.sha1[j] { break false } } else { true }
-                out.push(if same { GitStatus.None } else { GitStatus.Modified })
+            local = local_status(e, work_path, work_stat)
+        } else if work_stat is .Some(st) && !(st.kind is std.sys.FileKind.Dir) {
+            local = .Untracked
+        }
+        let staged: bool = match (entry, head_entry) {
+            (.Some(e), .Some(h)) => e.mode != h.mode || !same_sha(e.sha1, h.sha),
+            (.Some(_), .None) => true,
+            (.None, .Some(_)) => true,
+            (.None, .None) => false,
+        }
+        if !staged {
+            out.push(local)
+        } else if entry is .Some(_) {
+            if local is GitStatus.None || local is GitStatus.Untracked {
+                out.push(.Staged)
             } else {
-                out.push(.None)
+                out.push(.ModifiedStaged)
             }
         } else {
-            if work_stat is .Some(st) && !(st.kind is std.sys.FileKind.Dir) { out.push(.Untracked) } else { out.push(.None) }
+            if local is GitStatus.Untracked { out.push(.Staged) } else { out.push(.Deleted) }
         }
     }
     out
