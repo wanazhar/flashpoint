@@ -23,7 +23,7 @@ def log_path(root, name):
 
 def run_case(blood, root, log, payload, settle=0):
     if settle:
-        proc = subprocess.Popen(["script", "-qec", command(blood, root, log)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        proc = subprocess.Popen(["script", "-qec", command(blood, root, log), str(log)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         time.sleep(settle)
         proc.stdin.write(payload)
         proc.stdin.flush()
@@ -34,7 +34,7 @@ def run_case(blood, root, log, payload, settle=0):
         Path(log).unlink(missing_ok=True)
         return code, data
     proc = subprocess.run(
-        ["script", "-qec", command(blood, root, log)],
+        ["script", "-qec", command(blood, root, log), str(log)],
         input=payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
     )
     data = Path(log).read_bytes() if Path(log).exists() else proc.stdout + proc.stderr
