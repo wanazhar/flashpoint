@@ -86,7 +86,6 @@ pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
     }
     let git_paths = all_path_bytes(state.paths)
     let statuses = git_annotations(opts.root, git_paths.view_of())
-    state.set_statuses(statuses.view_of())
     for i in 0..statuses.len() { boosts[i] = boosts[i] + git_status_boost(statuses[i]) }
     if boosts.len() > 0 { state.apply_rank("", picker_top(state.paths, "", boosts.view_of())) }
 
@@ -126,7 +125,6 @@ pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
                 let events: Vec<terminal.Event> = Vec.with_capacity(16)
                 terminal.decode_input(buf[0..n], mut events)
                 let before_query: str = state.query()
-                let before_epoch: u64 = state.filter_epoch()
                 for ev in events {
                     let action = state.handle_event(ev)
                     if action is tui.Action.Quit { quit = true; break }
@@ -134,8 +132,7 @@ pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
                     if ctrl_c_event(ev) { quit = true; break }
                 }
                 // A paste or burst of keystrokes needs only one ranking pass.
-                if !quit && (state.query() != before_query || state.filter_epoch() != before_epoch) {
-                    let _ = state.update_query_tokens()
+                if !quit && state.query() != before_query {
                     rank_send_latest(command_ch, state.query())
                     pending = true
                     dirty = true
