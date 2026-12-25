@@ -31,25 +31,35 @@ performance reference.
 
 ---
 
-## ⚡ Install and run fpt
+## ⚡ Get fpt
 
-`fpt` is the program you install. Blood is the language it is written in; you do
-not need a Blood compiler to use a release build.
+There are no published release binaries yet. Build `fpt` from this checkout,
+then install the resulting binary with the repository script.
 
-### Install a release
+### Build from source
 
-Download the archive for your platform from the releases page, verify its
-SHA-256, and put `fpt` on your `PATH`:
+The only build requirement is the Blood compiler (`>= 0.0.22`) on `PATH`.
+The source lives under `blood/`:
 
 ```sh
-tar xzf fpt-0.1.0-linux-aarch64.tar.gz
-./fpt --version
+cd blood
+blood build --release --opt 3 --lto thin -o fpt
+cd ..
 ```
 
-Or install into `~/.local` from a source checkout after building:
+### Install it
+
+Install the built binary, man page, and completions into `~/.local` (or set
+`PREFIX`):
 
 ```sh
 ./blood/install.sh
+```
+
+The installed command is `fpt`. To run it directly from the build tree instead:
+
+```sh
+./blood/fpt --help
 ```
 
 ### Use it
@@ -65,19 +75,6 @@ fpt --index [ROOT]      # build path + content indexes
 fpt --info [ROOT]       # inspect indexes and caches
 fpt --forget [ROOT]     # clear indexes and caches
 ```
-
-### Build from source (contributors)
-
-Building `fpt` from source requires the Blood compiler (`>= 0.0.22`) on `PATH`.
-The source lives under `blood/`:
-
-```sh
-cd blood
-blood build --release --opt 3 --lto thin -o fpt
-./fpt --help
-```
-
-Then return to the repository root to run the install script or benchmarks.
 
 ---
 
