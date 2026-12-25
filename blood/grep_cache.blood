@@ -49,12 +49,11 @@ priv fn cache_read_u64(data: [u8], at: u64) -> Option<u64> {
 
 /// Return cached `(output, status)` only when the path-index snapshot and every
 /// cached file identity still match. Any mismatch is a miss.
-pub fn grep_cache_lookup(raw_args: [std.bytes.Bytes], root: std.bytes.Bytes) -> Option<(std.bytes.Bytes, u8)>
-    needs { std.sys.Env, std.sys.Fs }
+priv fn grep_cache_lookup(raw_args: [std.bytes.Bytes], root: std.bytes.Bytes, paths: Paths) -> Option<(std.bytes.Bytes, u8)>
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.tasks.Tasks }
 {
     let path = grep_cache_path(raw_args, root)
     if path.len == 0 { return .None }
-    let .Some(paths) = load_index(root, false, index_cache_base()) else { return .None }
     let data: Vec<u8> = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return .None }
     let bytes: [u8] = data.view_of()
     if bytes.len < 8 + 1 + 8 + 8 || !std.bytes.eq(bytes[0..8], b"FPGREP01") { return .None }
@@ -63,31 +62,56 @@ pub fn grep_cache_lookup(raw_args: [std.bytes.Bytes], root: std.bytes.Bytes) -> 
     let out_len: u64 = cache_read_u64(bytes, at) ?? return .None
     at += 8u64
     if out_len > bytes.len - at { return .None }
-    let output: std.bytes.Bytes = std.bytes.Bytes.from_vec(bytes[at..at + out_len].to_vec())
+    let output = bytes[at..at + out_len]
     at += out_len
     let file_count: u64 = cache_read_u64(bytes, at) ?? return .None
     at += 8u64
     // Another query can rebuild the shared index while this result survives.
     // Compare the complete ordered candidate list, including non-matches.
     if file_count != paths.len() { return .None }
+    if status > 1u8 || file_count > (bytes.len - at) / 32u64 { return .None }
+    let offsets: Vec<u64> = Vec.with_capacity(file_count)
     for i in 0..file_count {
-        let plen: u64 = cache_read_u64(bytes, at) ?? return .None
+        let plen = cache_read_u64(bytes, at) ?? return .None
         at += 8u64
-        if plen > bytes.len - at { return .None }
-        let file_path: [u8] = bytes[at..at + plen]
-        let expected = join_search_path(root.view_of(), paths.get(i))
-        if !std.bytes.eq(file_path, expected.view_of()) { return .None }
-        at += plen
-        let len: u64 = cache_read_u64(bytes, at) ?? return .None
-        at += 8u64
-        let mtime: u64 = cache_read_u64(bytes, at) ?? return .None
-        at += 8u64
-        let inode: u64 = cache_read_u64(bytes, at) ?? return .None
-        at += 8u64
-        let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(file_path)) catch { std.sys.IoError { .. } => return .None }
-        if st.len != len || st.modified.ns.to_u64() != mtime || st.inode != inode { return .None }
+        if plen > bytes.len - at || bytes.len - at - plen < 24u64 { return .None }
+        let file = bytes[at..at + plen]
+        if std.bytes.eq(root.view_of(), b".") {
+            if !std.bytes.eq(file, paths.get(i)) { return .None }
+        } else {
+            let expected = join_search_path(root.view_of(), paths.get(i))
+            if !std.bytes.eq(file, expected.view_of()) { return .None }
+        }
+        offsets.push(at - 8u64)
+        at += plen + 24u64
     }
-    .Some((output, status))
+    if at != bytes.len { return .None }
+    let width = std.num.min(8u64, std.tasks.Tasks.width())
+    if width > 1 && file_count >= 1024 {
+        let parts: Vec<(u64, u64)> = []
+        for i in 0..width {
+            parts.push((file_count * i / width, file_count * (i + 1) / width))
+        }
+        let checks = std.tasks.par_map(parts.view_of(), |part: (u64, u64)| -> bool {
+            identities_match(bytes, offsets.view_of()[part.0..part.1])
+        })
+        for valid in checks { if !valid { return .None } }
+    } else if !identities_match(bytes, offsets.view_of()) { return .None }
+    .Some((std.bytes.Bytes.from_vec(output.to_vec()), status))
+}
+
+// Offsets come only from the bounds-checked pass above.
+priv fn identities_match(bytes: [u8], offsets: [u64]) -> bool needs { std.os.Libc } {
+    for off in offsets {
+        let end = off + 8u64 + std.bytes.load_u64_le(bytes, off)
+        let raw = std.os.lstat_bytes(bytes[off + 8u64..end]) catch { std.os.Errno { .. } => return false }
+        let st = std.sys.stat_meta(raw)
+        if !(st.kind is std.sys.FileKind.File)
+            || st.len != std.bytes.load_u64_le(bytes, end)
+            || st.modified.ns.to_u64() != std.bytes.load_u64_le(bytes, end + 8u64)
+            || st.inode != std.bytes.load_u64_le(bytes, end + 16u64) { return false }
+    }
+    true
 }
 
 // Save the identity observed before scanning. A later stat could pair old

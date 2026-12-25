@@ -74,6 +74,17 @@ def exercise(binary, tmp, seed, steps):
         except Exception as exc:
             raise RuntimeError(f"{seed=} {step=} {op=} {path=}") from exc
 
+    # Force parallel validation and invalidate records in different shards.
+    batch = root / "batch"
+    batch.mkdir()
+    for i in range(1100):
+        (batch / str(i)).write_bytes(b"absent\n")
+    for i in (0, 549, 1099):
+        check(binary, root, env, "needle")
+        (batch / str(i)).write_bytes(b"needle\n")
+        check(binary, root, env, "needle")
+    check(binary, root, env, "needle")
+
     # Race cold cache publication on a fixed tree with independent readers.
     for p in (cache / "fpt").glob("*/*"):
         if p.is_file():
