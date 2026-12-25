@@ -12,10 +12,11 @@ test "grep marker translates to bgrep argv" {
         assert false
         return
     }
-    assert args.len() == 3
-    assert std.bytes.eq(args[0].view_of(), b"-w")
-    assert std.bytes.eq(args[1].view_of(), b"main")
-    assert std.bytes.eq(args[2].view_of(), b"src")
+    assert args.len() == 4
+    assert std.bytes.eq(args[0].view_of(), b"--cache")
+    assert std.bytes.eq(args[1].view_of(), b"-w")
+    assert std.bytes.eq(args[2].view_of(), b"main")
+    assert std.bytes.eq(args[3].view_of(), b"src")
 }
 
 test "grep inline pattern and literal separator are preserved" {
@@ -24,10 +25,28 @@ test "grep inline pattern and literal separator are preserved" {
         assert false
         return
     }
-    assert args.len() == 3
-    assert std.bytes.eq(args[0].view_of(), b"main")
-    assert std.bytes.eq(args[1].view_of(), b"--")
-    assert std.bytes.eq(args[2].view_of(), b"--grep")
+    assert args.len() == 4
+    assert std.bytes.eq(args[0].view_of(), b"--cache")
+    assert std.bytes.eq(args[1].view_of(), b"main")
+    assert std.bytes.eq(args[2].view_of(), b"--")
+    assert std.bytes.eq(args[3].view_of(), b"--grep")
     assert grep_args(grep_words(["main", "--", "--grep"]).view_of()) is .None
     assert grep_args(grep_words(["--fuzzy-grep", "main"]).view_of()) is .None
+}
+
+test "grep cache is opt-out without duplicate flags" {
+    let .Some(no_cache) = grep_args(grep_words(["--grep", "main", "--no-cache"]).view_of()) else {
+        assert false
+        return
+    }
+    assert no_cache.len() == 2
+    assert std.bytes.eq(no_cache[0].view_of(), b"main")
+    assert std.bytes.eq(no_cache[1].view_of(), b"--no-cache")
+    let .Some(cache) = grep_args(grep_words(["--grep", "main", "--cache"]).view_of()) else {
+        assert false
+        return
+    }
+    assert cache.len() == 2
+    assert std.bytes.eq(cache[0].view_of(), b"main")
+    assert std.bytes.eq(cache[1].view_of(), b"--cache")
 }

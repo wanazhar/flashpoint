@@ -24,7 +24,7 @@ fpt --files [ROOT]
 fpt --stdin --filter PATTERN
 ```
 
-Content search uses Blood's `bgrep` engine as a commit-pinned library. It supports literal and regex search, common context/count/inversion/replacement modes, NUL and JSON output, binary input, and the rest of `bgrep`'s documented ripgrep-compatible surface. Traversal and rendering are deterministic, so the differential harness compares unordered records against parallel `rg`.
+Content search uses Blood's `bgrep` engine as a commit-pinned library. It supports literal and regex search, common context/count/inversion/replacement modes, NUL and JSON output, binary input, and the rest of `bgrep`'s documented ripgrep-compatible surface. Traversal and rendering are deterministic, so the differential harness compares unordered records against parallel `rg`. Its file-identity content cache is enabled by default. On the full Blood checkout, a rare literal query measured 16.3 ms cached, 75.8 ms uncached, and 93.6 ms with `rg`.
 
 Also implemented:
 

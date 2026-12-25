@@ -4,9 +4,27 @@ namespace fpt
 /// Translate `--grep PATTERN` and `--grep=PATTERN` into bgrep's ordinary argv.
 /// The marker is recognized only before `--`, and all other ripgrep options pass through.
 pub fn grep_args(raw: [std.bytes.Bytes]) -> Option<Vec<std.bytes.Bytes>> {
-    let out: Vec<std.bytes.Bytes> = []
     let found: bool = false
+    let cache: bool = true
     let literal: bool = false
+    for arg in raw {
+        let bytes: [u8] = arg.view_of()
+        if !literal && std.bytes.eq(bytes, b"--") {
+            literal = true
+        } else if !literal && std.bytes.eq(bytes, b"--grep") {
+            found = true
+        } else if !literal && bytes.len > 7 && std.bytes.eq(bytes[0..7], b"--grep=") {
+            found = true
+        } else if !literal && std.bytes.eq(bytes, b"--cache") {
+            cache = false
+        } else if !literal && std.bytes.eq(bytes, b"--no-cache") {
+            cache = false
+        }
+    }
+    if !found { return .None }
+    let out: Vec<std.bytes.Bytes> = []
+    if cache { out.push(std.bytes.Bytes.from_vec(std.bytes.of_str("--cache"))) }
+    literal = false
     for arg in raw {
         let bytes: [u8] = arg.view_of()
         if !literal && std.bytes.eq(bytes, b"--") {
@@ -21,7 +39,7 @@ pub fn grep_args(raw: [std.bytes.Bytes]) -> Option<Vec<std.bytes.Bytes>> {
             out.push(arg.clone())
         }
     }
-    if found { .Some(out) } else { .None }
+    .Some(out)
 }
 
 priv fn grep_info(text: str) -> u8 needs { std.sys.Stdio } {
@@ -51,6 +69,7 @@ pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, std.sys.Process, walk.DarwinBulkSys, std.sys.Clock }
 {
     let .Some(args) = grep_args(raw) else { return .None }
+    if std.sys.Env.var("FPT_NO_CACHE").is_some() { args.push(std.bytes.Bytes.from_vec(std.bytes.of_str("--no-cache"))) }
     if grep_conflicts(raw) {
         std.sys.Stdio.eprintln("fpt: --grep cannot be combined with --list or --filter")
         return .Some(2)
