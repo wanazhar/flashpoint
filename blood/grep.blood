@@ -207,7 +207,6 @@ priv fn parse_regex(pattern: str, literal: bool, ignore_case: bool) -> Regex {
         alts.push(cur)
         return Regex { alts, ignore_case }
     }
-    let in_class: bool = false
     while i < pattern.len {
         let b: u8 = pattern.byte(i)
         if b == '\\' && i + 1 < pattern.len {
@@ -419,6 +418,13 @@ struct GrepOpts {
     after: u64 = 0,
     replace: Option<str> = .None,
     line_numbers: bool = false,
+    smart_case: bool = false,
+    no_filename: bool = false,
+    with_filename: bool = false,
+    quiet: bool = false,
+    max_count: u64 = 0u64,
+    glob_includes: Vec<str> = [],
+    glob_excludes: Vec<str> = [],
 }
 
 priv fn arg_str(arg: std.bytes.Bytes) -> str {
@@ -451,6 +457,23 @@ priv fn parse_grep_opts(args: Vec<std.bytes.Bytes>) -> GrepOpts {
         if std.bytes.eq(raw, b"--count") { o.count = true; continue }
         if std.bytes.eq(raw, b"--only-matching") { o.only_matching = true; continue }
         if std.bytes.eq(raw, b"--line-number") { o.line_numbers = true; continue }
+        if std.bytes.eq(raw, b"--smart-case") { o.smart_case = true; continue }
+        if std.bytes.eq(raw, b"--no-filename") { o.no_filename = true; continue }
+        if std.bytes.eq(raw, b"--with-filename") { o.with_filename = true; continue }
+        if std.bytes.eq(raw, b"--quiet") { o.quiet = true; continue }
+        if std.bytes.eq(raw, b"--pcre2") || std.bytes.eq(raw, b"-P") { continue }
+        if std.bytes.eq(raw, b"--max-count") || std.bytes.eq(raw, b"-m") {
+            if i < args.len() { o.max_count = arg_str(args[i]).parse_u64() ?? 0u64; i += 1 }
+            continue
+        }
+        if std.bytes.eq(raw, b"--glob") || std.bytes.eq(raw, b"-g") {
+            if i < args.len() {
+                let pat = arg_str(args[i]); i += 1
+                if pat.starts_with("!") { o.glob_excludes.push(pat[1..pat.len].clone()) }
+                else { o.glob_includes.push(pat) }
+            }
+            continue
+        }
         if std.bytes.eq(raw, b"--cache") || std.bytes.eq(raw, b"--no-cache") { continue }
         if std.bytes.eq(raw, b"-e") || std.bytes.eq(raw, b"--regexp") {
             if i < args.len() { o.patterns.push(arg_str(args[i])); i += 1 }
@@ -474,7 +497,6 @@ priv fn parse_grep_opts(args: Vec<std.bytes.Bytes>) -> GrepOpts {
         }
         if raw.len > 1 && raw[0] == '-' && raw[1] != '-' {
             let j: u64 = 1
-            let skip: bool = false
             while j < raw.len {
                 let c: u8 = raw[j]
                 if c == 'i' { o.ignore_case = true }
@@ -485,6 +507,17 @@ priv fn parse_grep_opts(args: Vec<std.bytes.Bytes>) -> GrepOpts {
                 else if c == 'c' { o.count = true }
                 else if c == 'o' { o.only_matching = true }
                 else if c == 'n' { o.line_numbers = true }
+                else if c == 'S' { o.smart_case = true }
+                else if c == 'q' { o.quiet = true }
+                else if c == 'P' { }
+                else if c == 'b' { }
+                else if c == 'm' {
+                    let val: str = if j + 1 < raw.len { std.text.from_utf8_lossy(raw[j + 1..raw.len]) }
+                        else if i < args.len() { let v = arg_str(args[i]); i += 1; v } else { "" }
+                    o.max_count = val.parse_u64() ?? 0u64
+                    j = raw.len
+                    continue
+                }
                 else if c == 'e' || c == 'r' || c == 'C' || c == 'A' || c == 'B' {
                     let val: str = if j + 1 < raw.len { std.text.from_utf8_lossy(raw[j + 1..raw.len]) }
                         else if i < args.len() { let v = arg_str(args[i]); i += 1; v } else { "" }
@@ -513,6 +546,16 @@ priv fn parse_grep_opts(args: Vec<std.bytes.Bytes>) -> GrepOpts {
         o.paths = positional
     }
     if o.paths.len() == 0 { o.paths.push(std.bytes.Bytes.from_vec(std.bytes.of_str("."))) }
+    if o.smart_case && !o.ignore_case {
+        let any_upper: bool = false
+        for pat in o.patterns {
+            for i in 0..pat.len {
+                let b: u8 = pat.byte(i)
+                if b >= 'A' && b <= 'Z' { any_upper = true }
+            }
+        }
+        if !any_upper { o.ignore_case = true }
+    }
     o
 }
 
@@ -533,6 +576,8 @@ priv fn collect_search_files(o: GrepOpts, mut out: Vec<std.bytes.Bytes>) needs {
             let config = WalkConfig.new()
             config.hidden = o.hidden
             config.no_ignore = o.no_ignore
+            config.includes = o.glob_includes.clone()
+            config.excludes = o.glob_excludes.clone()
             if std.bytes.eq(root_bytes, b".") {
                 let paths = collect(root, config, false)
                 for i in 0..paths.len() { out.push(bytes_from(paths.get(i))) }
@@ -590,7 +635,7 @@ priv fn emit_line(mut out: std.bytes.Bytes, path: [u8], line_no: u64, line: [u8]
 }
 
 priv fn emit_file(o: GrepOpts, re: Regex, path: [u8], data: [u8], leading_sep: bool, mut out: std.bytes.Bytes) -> bool {
-    let show_path: bool = o.paths.len() > 1 || !is_file_root(o, path)
+    let show_path: bool = if o.no_filename { false } else if o.with_filename { true } else { o.paths.len() > 1 || !is_file_root(o, path) }
     let show_line: bool = o.line_numbers || o.vimgrep || o.json
     let lines: Vec<(u64, u64)> = []
     let start: u64 = 0
@@ -612,7 +657,10 @@ priv fn emit_file(o: GrepOpts, re: Regex, path: [u8], data: [u8], leading_sep: b
         let hit: bool = if o.invert { ms.len() == 0 } else { ms.len() > 0 }
         matched.push(hit)
         spans.push(ms)
-        if hit { matched_count += 1 }
+        if hit {
+            matched_count += 1
+            if o.max_count > 0 && matched_count >= o.max_count { break }
+        }
     }
     if matched_count == 0 { return false }
     if o.files_only {
@@ -840,6 +888,12 @@ pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
     let re = compile_patterns(o)
     let files: Vec<std.bytes.Bytes> = []
     collect_search_files(o, mut files)
+    let pruned: Option<ContentIndex> = if o.literal && o.patterns.len() == 1 && o.patterns[0].len >= 3 && !o.invert && o.paths.len() == 1 {
+        load_content_index(o.paths[0])
+    } else {
+        Option.None {}
+    }
+    let want_bloom: [u64; 4] = if o.patterns.len() == 1 { content_pattern_bloom(o.patterns[0]) } else { [0u64; 4] }
     let out = std.bytes.Bytes.with_capacity(4096u64)
     let any: bool = false
     let searches: u64 = 0
@@ -850,6 +904,12 @@ pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
     let bytes_printed: u64 = 0
     let context_printed: bool = false
     for path in files {
+        if pruned is .Some(index) {
+            let maybe_entry = index.find(path.view_of())
+            if maybe_entry is .Some(entry) {
+                if !content_bloom_may_contain(entry.bloom, want_bloom) { continue }
+            }
+        }
         let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(path.view_of())) catch { std.sys.IoError { .. } => continue }
         if !(st.kind is std.sys.FileKind.File) { continue }
         let data = std.sys.Fs.read_os(std.path.OsPath.from_bytes(path.view_of())) catch { std.sys.IoError { .. } => continue }
@@ -892,10 +952,12 @@ pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
     if o.json {
         emit_summary(mut out, bytes_searched, bytes_printed, matched_lines_total, matches_total, searches, with_match)
     }
-    try {
-        let _ = std.sys.Stdio.write_out_or_broken_pipe(out.view_of())?
-    } catch {
-        std.sys.IoError { .. } => return .Some(0),
+    if !o.quiet {
+        try {
+            let _ = std.sys.Stdio.write_out_or_broken_pipe(out.view_of())?
+        } catch {
+            std.sys.IoError { .. } => return .Some(0),
+        }
     }
     if any { .Some(0) } else { .Some(1) }
 }

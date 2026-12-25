@@ -305,33 +305,44 @@ priv fn parse_mouse(params: [u8], release: bool, mut out: Vec<Event>) {
     }
 }
 
+priv enum SavedMode {
+    Linux { buf: std.os.SockValue },
+    Portable { mode: std.sys.TtyMode },
+}
+
 pub struct TerminalHost {
-    saved: std.os.SockValue,
+    saved: SavedMode,
     cols: u64,
     rows: u64,
     active: bool,
 }
 
 pub fn TerminalHost.open() -> TerminalHost needs { std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { std.sys.IoError } {
-    let saved: std.os.SockValue = std.os.SockValue { bytes: [0u8; 128] }
-    let got = std.os.Libc.ioctl(0i32, 0x5401u64, mut saved) catch { std.os.Errno { code } => fail std.sys.io_of(code, "terminal") }
-    let _ = got
-    let next: std.os.SockValue = saved
-    let iflag: u32 = std.os.SockValue.load_u32_le(next, 0u64)
-    let oflag: u32 = std.os.SockValue.load_u32_le(next, 4u64)
-    let cflag: u32 = std.os.SockValue.load_u32_le(next, 8u64)
-    let lflag: u32 = std.os.SockValue.load_u32_le(next, 12u64)
-    std.os.SockValue.put_u32_le(mut next, 0u64, iflag & ~0x0000_0B5Fu32)
-    std.os.SockValue.put_u32_le(mut next, 4u64, oflag & ~0x0000_0001u32)
-    std.os.SockValue.put_u32_le(mut next, 8u64, (cflag & ~0x0000_0130u32) | 0x0000_0030u32)
-    std.os.SockValue.put_u32_le(mut next, 12u64, lflag & ~0x0000_8A3Bu32)
-    next.bytes[17u64 + 5u64] = 0u8
-    next.bytes[17u64 + 6u64] = 1u8
-    let set = std.os.Libc.ioctl(0i32, 0x5402u64, mut next) catch { std.os.Errno { code } => fail std.sys.io_of(code, "terminal") }
-    let _ = set
     let fd0: std.os.Fd = std.os.from_raw(0)
+    defer { let _ = std.os.into_raw(move fd0) }
+    let saved: SavedMode = if std.os.target() is .Linux {
+        let buf: std.os.SockValue = std.os.SockValue { bytes: [0u8; 128] }
+        let got = std.os.Libc.ioctl(0i32, 0x5401u64, mut buf) catch { std.os.Errno { code } => fail std.sys.io_of(code, "terminal") }
+        let _ = got
+        let next: std.os.SockValue = buf
+        let iflag: u32 = std.os.SockValue.load_u32_le(next, 0u64)
+        let oflag: u32 = std.os.SockValue.load_u32_le(next, 4u64)
+        let cflag: u32 = std.os.SockValue.load_u32_le(next, 8u64)
+        let lflag: u32 = std.os.SockValue.load_u32_le(next, 12u64)
+        std.os.SockValue.put_u32_le(mut next, 0u64, iflag & ~0x0000_0B5Fu32)
+        std.os.SockValue.put_u32_le(mut next, 4u64, oflag & ~0x0000_0001u32)
+        std.os.SockValue.put_u32_le(mut next, 8u64, (cflag & ~0x0000_0130u32) | 0x0000_0030u32)
+        std.os.SockValue.put_u32_le(mut next, 12u64, lflag & ~0x0000_8A3Bu32)
+        next.bytes[17u64 + 5u64] = 0u8
+        next.bytes[17u64 + 6u64] = 1u8
+        let set = std.os.Libc.ioctl(0i32, 0x5402u64, mut next) catch { std.os.Errno { code } => fail std.sys.io_of(code, "terminal") }
+        let _ = set
+        SavedMode.Linux { buf }
+    } else {
+        let mode = std.sys.Tty.raw_mode(fd0)?
+        SavedMode.Portable { mode }
+    }
     let maybe: Option<std.sys.Winsize> = try { Option.Some { value: std.sys.Tty.winsize(fd0)? } } catch { std.sys.IoError { .. } => Option.None {} }
-    let _ = std.os.into_raw(move fd0)
     let _ = std.sys.Stdio.write_out_or_broken_pipe(b"\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H") catch { std.sys.IoError { .. } => false }
     let cols: u64 = 80
     let rows: u64 = 24
@@ -341,6 +352,7 @@ pub fn TerminalHost.open() -> TerminalHost needs { std.sys.Stdio, std.sys.Tty, s
     }
     TerminalHost { saved, cols, rows, active: true }
 }
+
 pub fn TerminalHost.cols(h: TerminalHost) -> u64 { h.cols }
 pub fn TerminalHost.rows(h: TerminalHost) -> u64 { h.rows }
 
@@ -363,8 +375,17 @@ pub fn TerminalHost.draw(h: TerminalHost, g: Grid) needs { std.sys.Stdio, std.os
 
 pub fn TerminalHost.close(move h: TerminalHost) -> u8 needs { std.sys.Stdio, std.sys.Tty, std.os.Libc } {
     if h.active {
-        let buf: std.os.SockValue = h.saved
-        let _ = std.os.Libc.ioctl(0i32, 0x5402u64, mut buf) catch { std.os.Errno { .. } => 0 }
+        match h.saved {
+            .Linux { buf } => {
+                let restore: std.os.SockValue = buf
+                let _ = std.os.Libc.ioctl(0i32, 0x5402u64, mut restore) catch { std.os.Errno { .. } => 0 }
+            },
+            .Portable { mode } => {
+                let fd0: std.os.Fd = std.os.from_raw(0)
+                let _ = std.sys.Tty.restore(fd0, mode) catch { std.sys.IoError { .. } => () }
+                let _ = std.os.into_raw(move fd0)
+            },
+        }
     }
     let _ = std.sys.Stdio.write_out_or_broken_pipe(b"\x1b[?25h\x1b[?1049l") catch { std.sys.IoError { .. } => false }
     0

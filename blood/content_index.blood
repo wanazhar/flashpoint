@@ -1,0 +1,202 @@
+/// Persistent content trigram Bloom index for fast literal pruning.
+namespace fpt
+
+priv const CONTENT_INDEX_MAGIC: str = "FPTCTX01"
+
+pub struct ContentEntry {
+    pub path: std.bytes.Bytes,
+    pub len: u64,
+    pub mtime: u64,
+    pub bloom: [u64; 4],
+}
+
+pub struct ContentIndex {
+    pub entries: Vec<ContentEntry>,
+    pub root_mtime: u64,
+}
+
+pub fn content_index_base() -> str needs { std.sys.Env } {
+    let base: str = match std.sys.Env.var("XDG_CACHE_HOME") {
+        .Some(path) if path.len > 0 => path,
+        _ => {
+            let home: str = std.sys.Env.var("HOME") ?? ""
+            if home.len == 0 { return "" }
+            std.path.join(home, ".cache")
+        },
+    }
+    std.path.join(base, "fpt/content-index-v1")
+}
+
+pub fn content_index_path(root: std.bytes.Bytes) -> str needs { std.sys.Fs, std.sys.Env } {
+    let base = content_index_base()
+    if base.len == 0 { return "" }
+    let canonical: str = try {
+        std.sys.Fs.resolve(std.text.from_utf8_lossy(root.view_of()))?
+    } catch {
+        std.sys.IoError { .. } => std.text.from_utf8_lossy(root.view_of()),
+    }
+    let h = std.hash.Blake3.new()
+    h.update("fpt-content-index-v1\0")
+    h.update(canonical)
+    std.path.join(base, std.enc.hex_32(h.finish()))
+}
+
+@overflow(wrap)
+priv fn bloom_trigram(mut bloom: [u64; 4], a: u8, b: u8, c: u8) {
+    let x: u64 = 14695981039346656037u64
+    x = (x ^ a.to_u64()) * 1099511628211u64
+    x = (x ^ b.to_u64()) * 1099511628211u64
+    x = (x ^ c.to_u64()) * 1099511628211u64
+    let p1: u64 = x & 255u64
+    let p2: u64 = (x >> 8u64) & 255u64
+    bloom[p1 / 64u64] |= 1u64 << (p1 % 64u64)
+    bloom[p2 / 64u64] |= 1u64 << (p2 % 64u64)
+}
+
+fn lower_ascii(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+pub fn content_bloom(data: [u8]) -> [u64; 4] {
+    let bloom: [u64; 4] = [0u64; 4]
+    if data.len < 3 { return bloom }
+    for i in 0..(data.len - 2) {
+        bloom_trigram(mut bloom, lower_ascii(data[i]), lower_ascii(data[i + 1]), lower_ascii(data[i + 2]))
+    }
+    bloom
+}
+
+pub fn content_pattern_bloom(pattern: str) -> [u64; 4] {
+    let bloom: [u64; 4] = [0u64; 4]
+    if pattern.len < 3 { return bloom }
+    for i in 0..(pattern.len - 2) {
+        bloom_trigram(mut bloom, lower_ascii(pattern.byte(i)), lower_ascii(pattern.byte(i + 1)), lower_ascii(pattern.byte(i + 2)))
+    }
+    bloom
+}
+
+pub fn content_bloom_may_contain(bloom: [u64; 4], want: [u64; 4]) -> bool {
+    for w in 0..4u64 {
+        if (bloom[w] & want[w]) != want[w] { return false }
+    }
+    true
+}
+
+pub fn build_content_index(root: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std.os.Libc, std.sys.Env } {
+    let out_path = content_index_path(root)
+    if out_path.len == 0 { return 0u64 }
+    let base = content_index_base()
+    std.sys.Fs.make_dir_all(base) ?? return 0u64
+    let paths = collect(root, WalkConfig.new(), false)
+    let payload = std.bytes.Bytes.with_capacity(256u64)
+    payload.push_str(CONTENT_INDEX_MAGIC)
+    let root_st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(root.view_of())) catch { std.sys.IoError { .. } => return 0u64 }
+    payload.push_u64_le(root_st.modified.ns.to_u64())
+    let entries = std.bytes.Bytes.new()
+    let count: u64 = 0
+    for i in 0..paths.len() {
+        let rel: [u8] = paths.get(i)
+        let full = full_path(root.view_of(), rel)
+        let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(full.view_of())) catch { std.sys.IoError { .. } => continue }
+        if !(st.kind is std.sys.FileKind.File) { continue }
+        let data = std.sys.Fs.read_os(std.path.OsPath.from_bytes(full.view_of())) catch { std.sys.IoError { .. } => continue }
+        let bloom = content_bloom(data.view_of())
+        count += 1
+        entries.push_u64_le(rel.len)
+        entries.push_bytes(rel)
+        entries.push_u64_le(st.len)
+        entries.push_u64_le(st.modified.ns.to_u64())
+        for w in 0..4u64 { entries.push_u64_le(bloom[w]) }
+    }
+    payload.push_u64_le(count)
+    payload.push_bytes(entries.view_of())
+    std.sys.Fs.write_atomic(out_path, payload.view_of()) ?? return 0u64
+    count
+}
+
+priv fn full_path(root: [u8], rel: [u8]) -> std.bytes.Bytes {
+    if std.bytes.eq(root, b".") || root.len == 0 { return std.bytes.Bytes.from_vec(rel.to_vec()) }
+    let out = std.bytes.Bytes.with_capacity(root.len + rel.len + 1)
+    out.push_bytes(root)
+    if root[root.len - 1] != '/' { out.push_byte('/') }
+    out.push_bytes(rel)
+    out
+}
+
+pub fn load_content_index(root: std.bytes.Bytes) -> Option<ContentIndex> needs { std.sys.Fs, std.sys.Env } {
+    let path = content_index_path(root)
+    if path.len == 0 { return .None }
+    let data: Vec<u8> = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return .None }
+    let bytes: [u8] = data.view_of()
+    if bytes.len < 24 || !std.bytes.eq(bytes[0..8], b"FPTCTX01") { return .None }
+    let at: u64 = 8
+    let root_mtime: u64 = load_u64(bytes, at) ?? return .None
+    at += 8
+    let root_st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(root.view_of())) catch { std.sys.IoError { .. } => return .None }
+    if root_st.modified.ns.to_u64() != root_mtime { return .None }
+    let count: u64 = load_u64(bytes, at) ?? return .None
+    at += 8
+    let entries: Vec<ContentEntry> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let plen: u64 = load_u64(bytes, at) ?? return .None
+        at += 8
+        if plen > bytes.len - at { return .None }
+        let rel: std.bytes.Bytes = std.bytes.Bytes.from_vec(bytes[at..at + plen].to_vec())
+        at += plen
+        let len: u64 = load_u64(bytes, at) ?? return .None
+        at += 8
+        let mtime: u64 = load_u64(bytes, at) ?? return .None
+        at += 8
+        let bloom: [u64; 4] = [0u64; 4]
+        for w in 0..4u64 {
+            bloom[w] = load_u64(bytes, at) ?? return .None
+            at += 8
+        }
+        let full = full_path(root.view_of(), rel.view_of())
+        let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(full.view_of())) catch { std.sys.IoError { .. } => return .None }
+        if st.len != len || st.modified.ns.to_u64() != mtime { return .None }
+        entries.push(ContentEntry { path: rel, len, mtime, bloom })
+    }
+    .Some(ContentIndex { entries, root_mtime })
+}
+
+priv fn load_u64(data: [u8], at: u64) -> Option<u64> {
+    if at + 8 > data.len { return .None }
+    .Some(std.bytes.load_u64_le(data, at))
+}
+
+pub fn ContentIndex.find(c: ContentIndex, path: [u8]) -> Option<ContentEntry> {
+    for entry in c.entries {
+        if std.bytes.eq(entry.path.view_of(), path) {
+            return .Some(ContentEntry {
+                path: entry.path.clone(),
+                len: entry.len,
+                mtime: entry.mtime,
+                bloom: entry.bloom,
+            })
+        }
+    }
+    .None
+}
+
+pub fn content_index_forget(root: std.bytes.Bytes) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let path = content_index_path(root)
+    if path.len == 0 { return false }
+    try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub fn content_index_stats(root: std.bytes.Bytes) -> (u64, u64) needs { std.sys.Fs, std.sys.Env } {
+    let path = content_index_path(root)
+    if path.len == 0 { return (0u64, 0u64) }
+    let st = std.sys.Fs.stat_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return (0u64, 0u64) }
+    let count: u64 = match load_content_index(root) {
+        .Some(index) => index.entries.len(),
+        .None => 0u64,
+    }
+    (count, st.len)
+}

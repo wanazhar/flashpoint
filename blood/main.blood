@@ -267,15 +267,7 @@ priv fn read_stdin() -> std.bytes.Bytes needs { std.sys.Stdio } fails { std.sys.
 
 priv fn cache_root(opts: Options) -> str needs { std.sys.Env } {
     if opts.no_cache || std.sys.Env.var("FPT_NO_CACHE").is_some() { return "" }
-    let base: str = match std.sys.Env.var("XDG_CACHE_HOME") {
-        .Some(path) if path.len > 0 => path,
-        _ => {
-            let home: str = std.sys.Env.var("HOME") ?? ""
-            if home.len == 0 { return "" }
-            std.path.join(home, ".cache")
-        },
-    }
-    std.path.join(base, "fpt/filter-v1")
+    filter_cache_base()
 }
 
 priv fn search_paths(opts: Options, query: str, mut out: std.bytes.Bytes) -> u8
@@ -336,10 +328,13 @@ priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
         },
         RunMode.Index => {
             let _ = build_index(opts.root, false, index_cache_for(opts))
+            let _ = build_content_index(opts.root)
             0
         },
         RunMode.Forget => {
             let _ = forget_index(opts.root, false, index_cache_for(opts))
+            let _ = cache_dir_clear(filter_cache_base())
+            let _ = content_index_forget(opts.root)
             0
         },
         RunMode.Serve => return daemon_start(opts.root, daemon_cache_base(), index_cache_for(opts)),
@@ -350,6 +345,10 @@ priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
             } else {
                 out.push_str("missing\n")
             }
+            let (fc, fb) = cache_dir_stats(filter_cache_base())
+            out.push_str("filter-cache files=${fc} bytes=${fb}\n")
+            let (cc, cb) = content_index_stats(opts.root)
+            out.push_str("content-index files=${cc} bytes=${cb}\n")
             0
         },
         RunMode.FuzzyGrep { pattern } => {

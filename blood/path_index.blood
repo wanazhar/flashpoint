@@ -133,13 +133,8 @@ pub fn build_index(root: std.bytes.Bytes, prefixed: bool, cache_base: str) -> Pa
     paths
 }
 
-/// Load a fresh index, or None when missing, damaged, or stale.
-pub fn load_index(root: std.bytes.Bytes, prefixed: bool, cache_base: str) -> Option<Paths> needs { std.sys.Fs } {
-    if cache_base.len == 0 { return .None }
-    let cache_path: str = index_path(root, prefixed, cache_base)
-    if cache_path.len == 0 { return .None }
-    let data: Vec<u8> = try { std.sys.Fs.read(cache_path)? } catch { std.sys.IoError { .. } => return .None }
-    let bytes: [u8] = data.view_of()
+/// Parse and freshness-check an index from raw bytes.
+priv fn load_index_bytes(bytes: [u8]) -> Option<Paths> needs { std.sys.Fs } {
     if bytes.len < 16 || !std.bytes.eq(bytes[0..8], b"FPTIDX01") { return .None }
     let at: u64 = 8
     let .Some(stamp_count) = read_u64(bytes, at) else { return .None }
@@ -175,6 +170,30 @@ pub fn load_index(root: std.bytes.Bytes, prefixed: bool, cache_base: str) -> Opt
         if st.modified.ns.to_u64() != mtime { return .None }
     }
     .Some(paths)
+}
+
+/// Load a fresh index through a read-only memory map, falling back to a normal read
+/// when mapping is unavailable. Returns None when missing, damaged, or stale.
+pub fn load_index(root: std.bytes.Bytes, prefixed: bool, cache_base: str) -> Option<Paths> needs { std.sys.Fs } {
+    if cache_base.len == 0 { return .None }
+    let cache_path: str = index_path(root, prefixed, cache_base)
+    if cache_path.len == 0 { return .None }
+    let mapped: Option<std.ReadMap> = try {
+        Option.Some { value: std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(cache_path))? }
+    } catch {
+        std.sys.IoError { .. } => Option.None {},
+    }
+    match mapped {
+        .Some(map) => {
+            let result = load_index_bytes(map.view_of())
+            let _ = map.close() catch { std.os.Errno { .. } => () }
+            result
+        },
+        .None => {
+            let data: Vec<u8> = try { std.sys.Fs.read(cache_path)? } catch { std.sys.IoError { .. } => return .None }
+            load_index_bytes(data.view_of())
+        },
+    }
 }
 
 pub fn forget_index(root: std.bytes.Bytes, prefixed: bool, cache_base: str) -> bool needs { std.sys.Fs } {

@@ -1,4 +1,4 @@
-/// Native interactive terminal loop for the path picker.
+/// Native interactive terminal loop with background ranking and previews.
 namespace fpt
 
 priv fn ctrl_c_event(ev: terminal.Event) -> bool {
@@ -9,21 +9,57 @@ priv fn ctrl_c_event(ev: terminal.Event) -> bool {
     false
 }
 
-priv fn sync_preview(mut state: PickerState, mut last_preview: std.bytes.Bytes) needs { std.sys.Fs } {
-    if !state.show_preview { last_preview = std.bytes.Bytes.new(); return }
-    if state.selected_path() is .Some(path) {
-        if !std.bytes.eq(last_preview.view_of(), path.view_of()) {
-            last_preview = path.clone()
-            let text: str = load_preview_text(path.view_of())
-            state.apply_preview(path, text)
+priv fn drain_results(ch: std.sync.Channel<RankMsg>, mut state: PickerState, mut dirty: bool) {
+    let n: u64 = 0
+    while n < 256 {
+        match ch.try_recv() {
+            .Ok(RankMsg.Ranked { query, hits }) => {
+                state.apply_rank(query, move hits)
+                dirty = true
+                n += 1
+            },
+            .Err(_) => break,
         }
+    }
+}
+
+priv fn drain_previews(ch: std.sync.Channel<PreviewMsg>, mut state: PickerState, mut dirty: bool) {
+    let n: u64 = 0
+    while n < 256 {
+        match ch.try_recv() {
+            .Ok(PreviewMsg.Loaded { path, text }) => {
+                state.apply_preview(path, text)
+                dirty = true
+                n += 1
+            },
+            .Err(_) => break,
+        }
+    }
+}
+
+priv fn request_preview(state: PickerState, ch: std.sync.Channel<std.bytes.Bytes>, mut requested: std.bytes.Bytes) {
+    if !state.show_preview { return }
+    if state.selected_path() is .Some(path) {
+        if !std.bytes.eq(requested.view_of(), path.view_of()) {
+            requested = path.clone()
+            preview_send_latest(ch, path)
+        }
+    }
+}
+
+priv fn poll_stdin(ms: i32) -> i32 needs { std.os.Libc } {
+    let fds: std.os.PollBatch = std.os.poll_batch(0i32, std.os.POLLIN)
+    std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1u64), ms) catch {
+        std.os.Errno { .. } => 0i32,
     }
 }
 
 /// Collect candidates once, run the picker, then print accepted raw paths after the
 /// terminal has closed.
 pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Tty, std.os.Libc }
+    needs {
+        std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Tty, std.os.Libc, std.tasks.Tasks,
+    }
 {
     let paths: Paths = if can_use_path_cache(opts) {
         match load_index(opts.root, false, index_cache_for(opts)) {
@@ -43,36 +79,62 @@ pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
     let grid: terminal.Grid = terminal.Grid.new(h.cols, h.rows)
     let dirty: bool = true
     let quit: bool = false
-    let last_preview: std.bytes.Bytes = std.bytes.Bytes.new()
+    let result_ch = std.sync.Channel.new<RankMsg>(2)
+    let command_ch = std.sync.Channel.new<str>(1)
+    let preview_cmd = std.sync.Channel.new<std.bytes.Bytes>(1)
+    let preview_res = std.sync.Channel.new<PreviewMsg>(2)
+    let waker = terminal.Waker {}
+    let worker_paths = state.paths.clone()
+    let requested_preview: std.bytes.Bytes = std.bytes.Bytes.new()
     let fd: std.os.Fd = std.os.from_raw(0)
-    while !quit {
-        sync_preview(mut state, mut last_preview)
-        if dirty {
-            picker_paint_grid(mut grid, mut state)
-            h.draw(grid)
-            dirty = false
+    scope {
+        let worker = fork {
+            rank_worker(worker_paths, boosts.view_of(), command_ch, result_ch.sink(), waker)
         }
-        let buf: [u8; 4096] = [0; 4096]
-        let n: u64 = std.os.read(fd, mut buf) catch { std.os.Errno { .. } => break }
-        if n == 0u64 { break }
-        let events: Vec<terminal.Event> = Vec.with_capacity(16)
-        terminal.decode_input(buf[0..n], mut events)
-        for ev in events {
-            let before_query: str = state.query()
-            let action = state.handle_event(ev)
-            if state.query() != before_query {
-                let query: str = state.query()
-                state.apply_rank(query, rank_boosted(state.paths, query, boosts.view_of()))
+        let preview_task = fork {
+            preview_worker(preview_cmd, preview_res.sink(), waker)
+        }
+        while !quit {
+            drain_results(result_ch, mut state, mut dirty)
+            drain_previews(preview_res, mut state, mut dirty)
+            request_preview(state, preview_cmd, mut requested_preview)
+            if dirty {
+                picker_paint_grid(mut grid, mut state)
+                h.draw(grid)
+                dirty = false
             }
-            if action is tui.Action.Quit { quit = true; break }
-            if action is tui.Action.Redraw || state.query() != before_query {
-                dirty = true
-            } else if ctrl_c_event(ev) {
-                quit = true
-                break
+            let ready: i32 = poll_stdin(16i32)
+            if ready > 0i32 {
+                let buf: [u8; 4096] = [0; 4096]
+                let n: u64 = std.os.read(fd, mut buf) catch { std.os.Errno { .. } => 0u64 }
+                if n == 0u64 { continue }
+                let events: Vec<terminal.Event> = Vec.with_capacity(16)
+                terminal.decode_input(buf[0..n], mut events)
+                for ev in events {
+                    let before_query: str = state.query()
+                    let action = state.handle_event(ev)
+                    if state.query() != before_query {
+                        let query: str = state.query()
+                        rank_send_latest(command_ch, query)
+                        dirty = true
+                    }
+                    if action is tui.Action.Quit { quit = true; break }
+                    if action is tui.Action.Redraw { dirty = true }
+                    if ctrl_c_event(ev) { quit = true; break }
+                }
             }
         }
+        std.sync.Channel.close(command_ch)
+        std.sync.Channel.close(result_ch)
+        std.sync.Channel.close(preview_cmd)
+        std.sync.Channel.close(preview_res)
+        worker.cancel()
+        preview_task.cancel()
     }
+    std.sync.Channel.release(command_ch)
+    std.sync.Channel.release(result_ch)
+    std.sync.Channel.release(preview_cmd)
+    std.sync.Channel.release(preview_res)
     let _ = std.os.into_raw(move fd)
     let _ = h.close()
     if state.status() is PickerStatus.Cancelled { return 0 }

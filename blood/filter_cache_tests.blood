@@ -147,3 +147,16 @@ test "flat filter cache directory creation failure falls back" {
         assert std.sys.Fs.read("/cache-file")? == b"not-a-directory"
     }
 }
+
+test "cache directory stats and clear report entries" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cache")?
+        std.sys.Fs.write("/cache/a", b"hello")?
+        std.sys.Fs.write("/cache/b", b"world!")?
+        let stats = cache_dir_stats("/cache")
+        assert stats.0 == 2u64
+        assert stats.1 == 11u64
+        assert cache_dir_clear("/cache")
+        assert !(std.sys.Fs.exists("/cache") ?? false)
+    }
+}

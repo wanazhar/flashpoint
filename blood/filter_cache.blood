@@ -97,3 +97,41 @@ pub fn filter_flat_cached_with_stamp(input: [u8], query: str, null: bool, stamp:
 priv fn filter_flat_cached(input: [u8], query: str, null: bool, cache_root: str) -> Option<std.bytes.Bytes> needs { std.tasks.Tasks, std.sys.Fs } {
     filter_flat_cached_with_stamp(input, query, null, .None, cache_root)
 }
+
+/// Base directory for flat-filter result caches, independent of `--no-cache`.
+pub fn filter_cache_base() -> str needs { std.sys.Env } {
+    let base: str = match std.sys.Env.var("XDG_CACHE_HOME") {
+        .Some(path) if path.len > 0 => path,
+        _ => {
+            let home: str = std.sys.Env.var("HOME") ?? ""
+            if home.len == 0 { return "" }
+            std.path.join(home, ".cache")
+        },
+    }
+    std.path.join(base, "fpt/filter-v1")
+}
+
+/// Return `(entry_count, total_bytes)` for one cache directory.
+pub fn cache_dir_stats(dir: str) -> (u64, u64) needs { std.sys.Fs } {
+    if dir.len == 0 { return (0u64, 0u64) }
+    let count: u64 = 0
+    let bytes: u64 = 0
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return (0u64, 0u64) }
+    for entry in entries {
+        let st = std.sys.Fs.stat_os(std.path.OsPath.from_str(std.path.join(dir, entry.name))) catch { std.sys.IoError { .. } => continue }
+        count += 1
+        bytes += st.len
+    }
+    (count, bytes)
+}
+
+/// Remove a cache directory tree, returning false when it was already absent.
+pub fn cache_dir_clear(dir: str) -> bool needs { std.sys.Fs } {
+    if dir.len == 0 { return false }
+    try {
+        std.sys.Fs.remove_tree(dir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}

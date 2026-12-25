@@ -1,0 +1,32 @@
+namespace fpt
+
+test "content bloom prunes absent trigrams and keeps present ones" {
+    let data = b"fn main() { let cafe = 1; }\n"
+    let bloom = content_bloom(data)
+    assert content_bloom_may_contain(bloom, content_pattern_bloom("main"))
+    assert content_bloom_may_contain(bloom, content_pattern_bloom("CAFE"))
+    assert !content_bloom_may_contain(bloom, content_pattern_bloom("zzzzz"))
+    assert content_bloom_may_contain(bloom, content_pattern_bloom("ab"))
+}
+
+test "content index builds validates and finds entries" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("fpt-content")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.Fs.write(std.path.join(tmp.path(), "a.txt"), b"hello main world\n")?
+        std.sys.Fs.write(std.path.join(tmp.path(), "b.txt"), b"nothing here\n")?
+        let root = std.bytes.Bytes.from_vec(std.bytes.of_str(tmp.path()))
+        let built = build_content_index(root)
+        assert built == 2u64
+        let loaded = load_content_index(root)
+        assert loaded is .Some(_)
+        let .Some(index) = loaded else { return }
+        let b_any = std.bytes.Bytes.from_vec(std.bytes.of_str("a.txt"))
+        let .Some(entry) = index.find(b_any.view_of()) else { assert false; return }
+        assert content_bloom_may_contain(entry.bloom, content_pattern_bloom("main"))
+        assert !content_bloom_may_contain(entry.bloom, content_pattern_bloom("zzzz"))
+        let info = content_index_stats(root)
+        assert info.0 == 2u64
+        assert content_index_forget(root)
+    }
+}
