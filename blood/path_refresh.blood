@@ -24,10 +24,14 @@ priv fn patch_directory(root: std.bytes.Bytes, prefixed: bool, cache_path: str) 
     let dirty: Vec<std.bytes.Bytes> = []
     let stamps: Vec<(u8, u64, std.bytes.Bytes)> = []
     for (kind, mtime, path) in old.stamps {
-        // Inherited ignore rules and topology changes need the full walker.
-        if kind != STAMP_DIR { return .None }
         let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(path.view_of())) catch { std.sys.IoError { .. } => return .None }
-        if !(st.kind is std.sys.FileKind.Dir) { return .None }
+        if kind == STAMP_FILE {
+            if !(st.kind is std.sys.FileKind.File) || st.modified.ns.to_u64() != mtime { return .None }
+            add_stamp(mut stamps, STAMP_FILE, path.view_of(), st.modified.ns)
+            continue
+        }
+        // Topology changes need the full walker.
+        if kind != STAMP_DIR || !(st.kind is std.sys.FileKind.Dir) { return .None }
         if st.modified.ns.to_u64() != mtime {
             dirty.push(path.clone())
         }
@@ -70,25 +74,44 @@ priv fn patch_directory(root: std.bytes.Bytes, prefixed: bool, cache_path: str) 
     .Some(merged)
 }
 
+priv fn stamped_file(stamps: [(u8, u64, std.bytes.Bytes)], path: [u8]) -> bool {
+    for (kind, _, stamped) in stamps {
+        if kind == STAMP_FILE && std.bytes.eq(stamped.view_of(), path) { return true }
+    }
+    false
+}
+
+priv fn ignore_file_unstamped(path: std.bytes.Bytes, stamps: [(u8, u64, std.bytes.Bytes)]) -> bool needs { std.sys.Fs } {
+    let present: bool = try {
+        std.sys.Fs.exists_os(std.path.OsPath.from_bytes(path.view_of()))?
+    } catch {
+        std.sys.IoError { .. } => true,
+    }
+    present && !stamped_file(stamps, path.view_of())
+}
+
 priv fn list_changed(root: std.bytes.Bytes, changed: std.bytes.Bytes, prefixed: bool,
                      stamps: [(u8, u64, std.bytes.Bytes)], mut parents: Map<Vec<u8>, bool>,
                      mut fresh: Vec<std.bytes.Bytes>) -> bool needs { std.sys.Fs, std.os.Libc }
 {
-    for suffix in [".gitignore", ".ignore", ".git/info/exclude"] {
-        let ip = if suffix == ".git/info/exclude" { join_bytes2(root.view_of(), suffix) } else { join_bytes2(changed.view_of(), suffix) }
-        if (std.sys.Fs.exists_os(std.path.OsPath.from_bytes(ip.view_of())) ?? true) { return false }
+    // A newly created ignore file is not stamped yet, so a later edit could
+    // escape invalidation. Existing stamped rules are applied by RawWalk.
+    for suffix in [".gitignore", ".ignore"] {
+        if ignore_file_unstamped(join_bytes2(changed.view_of(), suffix), stamps) { return false }
     }
+    if ignore_file_unstamped(join_bytes2(root.view_of(), b".git/info/exclude"), stamps) { return false }
     let abs_prefix = join_bytes2(changed.view_of(), b"")
     let root_prefix = join_bytes2(root.view_of(), b"")
     let abs = abs_prefix.view_of()
     if abs.len < root_prefix.len() || !std.bytes.eq(abs[0..root_prefix.len()], root_prefix.view_of()) { return false }
     let prefix: [u8] = if prefixed { abs } else { abs[root_prefix.len()..abs.len] }
     let expected_dirs: u64 = 0
-    for (_, _, path) in stamps {
-        if direct_child(path.view_of(), abs) { expected_dirs += 1 }
+    for (kind, _, path) in stamps {
+        if kind == STAMP_DIR && direct_child(path.view_of(), abs) { expected_dirs += 1 }
     }
     let opts = walk.RawOptions.new([changed.clone()])
     opts.max_depth = .Some(1u64)
+    opts.ignore_root = .Some(root.clone())
     let w = walk.RawWalk.new(opts)
     parents.insert(prefix.to_vec(), true)
     let dirs: u64 = 0
