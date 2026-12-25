@@ -39,6 +39,7 @@ priv fn file_has_nul(data: [u8]) -> bool {
 }
 
 struct GrepFileResult {
+    record: std.bytes.Bytes = std.bytes.Bytes.new(),
     hit: bool,
     searched: bool,
     searched_bytes: u64,
@@ -88,9 +89,12 @@ priv fn grep_process_file(o: GrepOpts, re: Regex, path: std.bytes.Bytes, prune: 
     let cst: std.sys.CStat = std.os.stat_bytes(path.view_of()) catch { std.os.Errno { .. } => return empty }
     let st: std.sys.Stat = std.sys.stat_meta(cst)
     if !(st.kind is std.sys.FileKind.File) { return empty }
+    let refresh: bool = false
     if prune is .Some(index) {
+        refresh = true
         if index.find_index(path.view_of()) is .Some(ei) {
             if index.entry_fresh(ei, st.len, st.modified.ns.to_u64(), st.inode) {
+                refresh = false
                 let any_match: bool = false
                 for wi in 0..want_sparse.len() {
                     if index.entry_may_contain_sparse(ei, want_sparse[wi].view_of()) { any_match = true; break }
@@ -105,7 +109,9 @@ priv fn grep_process_file(o: GrepOpts, re: Regex, path: std.bytes.Bytes, prune: 
         }
     }
     if st.len == 0u64 {
+        if refresh { append_content_record(mut empty.record, path.view_of(), st, b"") }
         return GrepFileResult {
+            record: empty.record,
             hit: false, searched: true, searched_bytes: 0u64,
             out: std.bytes.Bytes.new(), matched_lines: 0u64, matches: 0u64, bytes_printed: 0u64,
         }
@@ -120,7 +126,7 @@ priv fn grep_process_file(o: GrepOpts, re: Regex, path: std.bytes.Bytes, prune: 
         }
         match mapped {
             .Some(map) => {
-                let result = grep_process_data(o, re, path, map.view_of())
+                let result = indexed_scan(o, re, path, map.view_of(), st, refresh)
                 let _ = map.close() catch { std.os.Errno { .. } => () }
                 return result
             },
@@ -136,7 +142,7 @@ priv fn grep_process_file(o: GrepOpts, re: Regex, path: std.bytes.Bytes, prune: 
         data.push_bytes(tmp[0..n])
     }
     if data.len() == 0u64 { return empty }
-    grep_process_data(o, re, path, data.view_of())
+    indexed_scan(o, re, path, data.view_of(), st, refresh)
 }
 
 pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
@@ -196,9 +202,9 @@ pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
         let maybe_dir: Option<std.sys.Stat> = try { Option.Some { value: std.sys.Fs.stat_os(std.path.OsPath.from_bytes(root.view_of()))? } } catch { std.sys.IoError { .. } => Option.None {} }
         let is_dir: bool = maybe_dir is .Some(st) && st.kind is std.sys.FileKind.Dir
         if is_dir {
-            mut_pruned = load_content_index(root)
+            mut_pruned = read_content_snapshot(root)
             if mut_pruned is .None {
-                if build_content_index(root) > 0u64 { mut_pruned = load_content_index(root) }
+                mut_pruned = .Some(ContentIndex { raw: std.bytes.Bytes.new(), offsets: [], root_mtime: 0u64 })
             }
         }
     }
@@ -228,6 +234,9 @@ pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
         let one: Vec<GrepFileResult> = Vec.with_capacity(buckets[0].len())
         for path in buckets[0] { one.push(grep_process_file(o, re, path, pruned, want_sparse)) }
         [one]
+    }
+    if pruned is .Some(index) {
+        publish_content_changes(o.paths[0], files.view_of(), index, mapped.view_of(), width)
     }
     let out = std.bytes.Bytes.with_capacity(4096u64)
     let any: bool = false

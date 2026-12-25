@@ -1,0 +1,58 @@
+/// Assemble the next content snapshot from validated records and scanned bytes.
+namespace fpt
+
+priv fn indexed_scan(o: GrepOpts, re: Regex, path: std.bytes.Bytes, data: [u8], st: std.sys.Stat, refresh: bool) -> GrepFileResult {
+    let result = grep_process_data(o, re, path, data)
+    if refresh && data.len == st.len {
+        let record = std.bytes.Bytes.with_capacity(1056u64 + path.len())
+        append_content_record(mut record, path.view_of(), st, data)
+        result.record = record
+    }
+    result
+}
+
+priv fn publish_content_changes(root: std.bytes.Bytes, files: [std.bytes.Bytes], old: ContentIndex,
+                                results: [Vec<GrepFileResult>], width: u64)
+    needs { std.sys.Fs, std.sys.Env }
+{
+    let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(root.view_of())) catch { std.sys.IoError { .. } => return }
+    let changed: bool = old.root_mtime != st.modified.ns.to_u64() || old.entries_len() != files.len
+    for bucket in results {
+        for result in bucket {
+            if result.record.len() > 0 { changed = true; break }
+        }
+        if changed { break }
+    }
+    if !changed { return }
+    let target = content_index_path(root)
+    if target.len == 0 { return }
+    std.sys.Fs.make_dir_all(content_index_base()) ?? return
+
+    // Search order is depth-first. Binary lookup requires raw byte order.
+    let ids: Vec<u64> = Vec.with_capacity(files.len)
+    for i in 0..files.len {
+        let result = results[i % width][i / width]
+        if result.record.len() > 0 || (result.searched && old.find_index(files[i].view_of()) is .Some(_)) {
+            ids.push(i)
+        }
+    }
+    ids.sort_unstable_by(|a: u64, b: u64| -> Ordering {
+        std.bytes.cmp(files[a].view_of(), files[b].view_of())
+    })
+    let out = std.bytes.Bytes.with_capacity(old.raw.len() + 24u64)
+    out.push_str(CONTENT_INDEX_MAGIC)
+    out.push_u64_le(st.modified.ns.to_u64())
+    out.push_u64_le(ids.len())
+    for i in ids {
+        let record = results[i % width][i / width].record.view_of()
+        if record.len > 0 {
+            out.push_bytes(record)
+        } else {
+            let .Some(ei) = old.find_index(files[i].view_of()) else { return }
+            let start = old.offsets[ei]
+            let end = if ei + 1 < old.entries_len() { old.offsets[ei + 1] } else { old.raw.len() }
+            out.push_bytes(old.raw.view_of()[start..end])
+        }
+    }
+    std.sys.Fs.write_atomic(target, out.view_of()) ?? return
+}
