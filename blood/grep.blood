@@ -1,0 +1,79 @@
+/// Flashpoint's `--grep` mode backed by Blood's library-form bgrep engine.
+namespace fpt
+
+/// Translate `--grep PATTERN` and `--grep=PATTERN` into bgrep's ordinary argv.
+/// The marker is recognized only before `--`, and all other ripgrep options pass through.
+pub fn grep_args(raw: [std.bytes.Bytes]) -> Option<Vec<std.bytes.Bytes>> {
+    let out: Vec<std.bytes.Bytes> = []
+    let found: bool = false
+    let literal: bool = false
+    for arg in raw {
+        let bytes: [u8] = arg.view_of()
+        if !literal && std.bytes.eq(bytes, b"--") {
+            literal = true
+            out.push(arg.clone())
+        } else if !literal && std.bytes.eq(bytes, b"--grep") {
+            found = true
+        } else if !literal && bytes.len > 7 && std.bytes.eq(bytes[0..7], b"--grep=") {
+            found = true
+            out.push(std.bytes.Bytes.from_vec(bytes[7..bytes.len].to_vec()))
+        } else {
+            out.push(arg.clone())
+        }
+    }
+    if found { .Some(out) } else { .None }
+}
+
+priv fn grep_info(text: str) -> u8 needs { std.sys.Stdio } {
+    let out = std.bytes.Bytes.from_vec(std.bytes.of_str(text))
+    out.push_byte('\n')
+    try {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(out.view_of())?
+        0
+    } catch {
+        std.sys.IoError { .. } => 0,
+    }
+}
+
+priv fn grep_conflicts(raw: [std.bytes.Bytes]) -> bool {
+    for arg in raw {
+        if std.bytes.eq(arg.view_of(), b"--") { return false }
+        if std.bytes.eq(arg.view_of(), b"--list") || std.bytes.eq(arg.view_of(), b"--files") || std.bytes.eq(arg.view_of(), b"--filter") {
+            return true
+        }
+    }
+    false
+}
+
+/// Run grep mode, or return `None` when no marker is present. All engine outcomes are
+/// mapped here so the ordinary path-search dispatcher remains independent.
+pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, std.sys.Process, walk.DarwinBulkSys, std.sys.Clock }
+{
+    let .Some(args) = grep_args(raw) else { return .None }
+    if grep_conflicts(raw) {
+        std.sys.Stdio.eprintln("fpt: --grep cannot be combined with --list or --filter")
+        return .Some(2)
+    }
+    try {
+        let result: bgrep.RunResult = bgrep.run_with_raw_args(args)?
+        .Some(bgrep.exit_code_for(result))
+    } catch {
+        bgrep.Fault.Help => .Some(grep_info(bgrep.help_text())),
+        bgrep.Fault.Version => .Some(grep_info(bgrep.VERSION_TEXT)),
+        bgrep.Fault.TypeList => {
+            let expanded = bgrep.expand_config_argv_bytes(args.view_of())
+            .Some(grep_info(bgrep.format_type_list_for_argv_bytes(expanded.view_of())))
+        },
+        bgrep.Fault.Usage { msg } => { std.sys.Stdio.eprintln(msg); .Some(2) },
+        regex.Refused { from, to, why } => .Some(bgrep.regex_error(from, to, why)),
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("fpt: $path: $kind"); .Some(2) },
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("fpt: a .gitignore is not UTF-8"); .Some(2) },
+        std.os.Errno { code } => if code == std.os.EPIPE {
+            .Some(0)
+        } else {
+            .Some(bgrep.errno_exit(code))
+        },
+        NotFound { .. } => { std.sys.Stdio.eprintln("fpt: internal: an empty context window"); .Some(2) },
+    }
+}

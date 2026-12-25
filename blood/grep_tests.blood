@@ -1,0 +1,33 @@
+namespace fpt
+
+priv fn grep_words(items: [str]) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = Vec.with_capacity(items.len)
+    for item in items { out.push(std.bytes.Bytes.from_vec(std.bytes.of_str(item))) }
+    out
+}
+
+test "grep marker translates to bgrep argv" {
+    let raw = grep_words(["--grep", "-w", "main", "src"])
+    let .Some(args) = grep_args(raw.view_of()) else {
+        assert false
+        return
+    }
+    assert args.len() == 3
+    assert std.bytes.eq(args[0].view_of(), b"-w")
+    assert std.bytes.eq(args[1].view_of(), b"main")
+    assert std.bytes.eq(args[2].view_of(), b"src")
+}
+
+test "grep inline pattern and literal separator are preserved" {
+    let inline = grep_words(["--grep=main", "--", "--grep"])
+    let .Some(args) = grep_args(inline.view_of()) else {
+        assert false
+        return
+    }
+    assert args.len() == 3
+    assert std.bytes.eq(args[0].view_of(), b"main")
+    assert std.bytes.eq(args[1].view_of(), b"--")
+    assert std.bytes.eq(args[2].view_of(), b"--grep")
+    assert grep_args(grep_words(["main", "--", "--grep"]).view_of()) is .None
+    assert grep_args(grep_words(["--fuzzy-grep", "main"]).view_of()) is .None
+}

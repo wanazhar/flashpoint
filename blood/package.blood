@@ -2,6 +2,10 @@ Package {
     name: "fpt"
     version: "0.1.0"
     entry: "fpt.main"
-    deps: [Dep { name: "fuzzy", source: .Blood }, Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }]
+    deps: [
+        Dep { name: "fuzzy", source: .Git { url: "file:///home/ubuntu/work/blood", rev: "be9958527fd4aa8bbf1f2cd09f5a55a002842aeb", path: "pkg/fuzzy" } }
+        Dep { name: "walk", source: .Git { url: "file:///home/ubuntu/work/blood", rev: "be9958527fd4aa8bbf1f2cd09f5a55a002842aeb", path: "pkg/walk" }, caps: [.Env, .Fs], allow_ffi: true }
+        Dep { name: "bgrep", source: .Git { url: "file:///home/ubuntu/work/blood", rev: "be9958527fd4aa8bbf1f2cd09f5a55a002842aeb", path: "apps/bgrep" }, caps: [.Env, .Fs, .Clock, .Process, .Scheduler, .Stdio], allow_ffi: true }
+    ]
     ffi: Ffi {}
 }

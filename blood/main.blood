@@ -35,6 +35,7 @@ pub struct Options {
 priv struct Cli {
     @cli.Command(alias: "files", help: "list every searchable file under ROOT") list: bool,
     @cli.Command(value_name: "PATTERN", help: "filter candidates from stdin, or search the cwd on a TTY") filter: Option<str>,
+    @cli.Command(value_name: "PATTERN", help: "search file contents with ripgrep-compatible options") grep: Option<str>,
     @cli.Command(help: "force filter mode to read candidates from stdin") stdin: bool,
     @cli.Command(help: "always walk instead of using an index (the only mode currently rewritten)") no_index: bool,
     @cli.Command(short: "H", help: "include hidden files and directories") hidden: bool,
@@ -272,9 +273,10 @@ priv fn write_quiet_epipe(bytes: [u8]) -> u8 needs { std.sys.Stdio } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.os.Argv, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.os.Argv, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, std.sys.Clock.Live } {
         std.sys.Process.ignore_sigpipe()
         let raw_args: Vec<std.bytes.Bytes> = std.os.args_bytes()
+        if exec_grep(raw_args.view_of()) is .Some(code) { return code }
         try {
             let opts: Options = parse_args_bytes(raw_args.view_of())?
             let out = std.bytes.Bytes.with_capacity(std.io.STDOUT_BUFFER_BYTES)

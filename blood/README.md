@@ -11,17 +11,20 @@ blood check
 blood lint
 ```
 
-The package pins Blood's `fuzzy` and `walk` dependencies to the compiler's `v0.0.22` release in `package.lock`.
+The package pins `fuzzy`, `walk`, `regex`, and `bgrep` to exact revisions in `package.lock`. Development currently uses the sibling `/home/ubuntu/work/blood` checkout and requires `BLOOD_PKG_ALLOW_LOCAL=1` for local dependency verification. Release packaging and portable binary distributions are intentionally deferred.
 
 ## Implemented
 
 ```text
 fpt PATTERN
 fpt --filter PATTERN
+fpt --grep [OPTIONS] PATTERN [ROOT]
 fpt --list [ROOT]
 fpt --files [ROOT]
 fpt --stdin --filter PATTERN
 ```
+
+Content search uses Blood's `bgrep` engine as a commit-pinned library. It supports literal and regex search, common context/count/inversion/replacement modes, NUL and JSON output, binary input, and the rest of `bgrep`'s documented ripgrep-compatible surface. Traversal and rendering are deterministic, so the differential harness compares unordered records against parallel `rg`.
 
 Also implemented:
 
@@ -66,12 +69,13 @@ Six accepted attempts landed: flat scanning, byte-search primitives, parallel ch
 
 ## Deferred subsystems
 
-The mmap path index, content index and grep, fuzzy grep, daemon, frecency, sessions, git annotations, interactive TUI, shell completions, symlink following, and file-type filters have not been rewritten. Unsupported modes are rejected rather than advertised as working.
+The mmap path index, content index, fuzzy grep, daemon, frecency, sessions, git annotations, interactive TUI, shell completions, symlink following, and file-type filters have not been rewritten. Unsupported modes are rejected rather than advertised as working.
 
 ## Layout
 
 - `paths.blood`: raw byte arena and stable candidate IDs.
 - `matcher.blood`: query atom parsing and general fuzzy ranking.
+- `grep.blood`: raw-argument translation and `bgrep` library integration.
 - `flat_filter.blood`: arena-free flat scanning, greedy ranking, and parallel chunks.
 - `filter_cache.blood`: content- and file-identity-addressed warm caching.
 - `globs.blood`: upfront glob syntax validation.

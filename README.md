@@ -51,7 +51,7 @@ blood build -o fpt
 blood test
 ```
 
-The Rust workspace remains the behavioral and performance reference. On the one-million-path R1 filter race, the Blood rewrite measured **24.211x geometric-mean speedup on warm regular-file cache hits** and **1.511x with caching disabled**. Listing and ordinary no-index search measured 2.5x and 2.4x respectively. The rewrite does not yet include indexes, content search, the daemon, frecency, or the TUI. See [`blood/README.md`](blood/README.md) for the benchmark details and compatibility boundary.
+The Rust workspace remains the behavioral and performance reference. On the one-million-path R1 filter race, the Blood rewrite measured **24.211x geometric-mean speedup on warm regular-file cache hits** and **1.511x with caching disabled**. Listing and ordinary no-index search measured 2.5x and 2.4x respectively. The rewrite includes `bgrep`-backed `--grep` content search with ripgrep-compatible output. It does not yet include indexes, the daemon, frecency, or the interactive TUI. See [`blood/README.md`](blood/README.md) for the benchmark details and compatibility boundary.
 
 ## Installation
 
