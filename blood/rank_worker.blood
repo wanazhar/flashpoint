@@ -22,11 +22,28 @@ pub fn rank_send_latest(ch: std.sync.Channel<str>, move query: str) {
 pub fn rank_worker(paths: Paths, boosts: [u64], commands: std.sync.Channel<str>, move results: std.sync.Sink<RankMsg>, waker: terminal.Waker)
     needs { terminal.TermWakeSys }
 {
+    let previous_query: str = ""
+    let previous_ids: Vec<u64> = []
+    let refinable: bool = false
     loop {
         let query: str = try { commands.recv()? } catch {
             std.sync.ChannelClosed {} => break,
         }
-        let hits = rank_boosted(paths, query, boosts)
+        let refine: bool = refinable && previous_query.len > 0 && query.len > previous_query.len && query.starts_with(previous_query)
+        let hits = if refine {
+            rank_boosted_ids(paths, query, previous_ids.view_of(), boosts)
+        } else {
+            rank_boosted(paths, query, boosts)
+        }
+        let total: u64 = hits.len()
+        let next_refinable: bool = total <= PICKER_HIT_CAP && query.len > 0
+        previous_ids.clear()
+        if next_refinable {
+            for i in 0..hits.len() { previous_ids.push(hits[i].index) }
+        }
+        previous_query = query.clone()
+        refinable = next_refinable
+        if hits.len() > PICKER_HIT_CAP { hits.truncate(PICKER_HIT_CAP) }
         match results.send(RankMsg.Ranked { query, hits }) {
             .Ok(()) => {
                 let _ = waker.wake()

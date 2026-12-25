@@ -8,6 +8,23 @@ test "rank channel keeps only the newest pending query" {
     assert ch.recv()? == "newer"
 }
 
+test "prefix refinement matches a full scan" {
+    let paths = Paths.new()
+    for item in ["src/main.rs", "src/readme.rs", "docs/manual.txt", "target/main"] {
+        let _ = paths.push(item)
+    }
+    let previous = rank_boosted(paths, "ma", [])
+    let ids: Vec<u64> = []
+    for hit in previous { ids.push(hit.index) }
+    let refined = rank_boosted_ids(paths, "main", ids.view_of(), [])
+    let full = rank_boosted(paths, "main", [])
+    assert refined.len() == full.len()
+    for i in 0..full.len() {
+        assert refined[i].index == full[i].index
+        assert refined[i].score == full[i].score
+    }
+}
+
 test "picker applies only results for the current query" {
     let picker = PickerState.new(move picker_paths(["gamma", "beta"]))
     let _ = picker.handle_key(picker_key('g'))

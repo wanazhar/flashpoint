@@ -110,6 +110,52 @@ pub fn rank(paths: Paths, query: str) -> Vec<fuzzy.Ranked> {
     rank_boosted(paths, query, [])
 }
 
+/// Rank only the given candidate ids. Used by interactive query extension so
+/// a narrow result set is rescored instead of the whole tree.
+pub fn rank_boosted_ids(paths: Paths, query: str, ids: [u64], boosts: [u64]) -> Vec<fuzzy.Ranked> {
+    let out: Vec<fuzzy.Ranked> = []
+    if query.len == 0 {
+        for id in ids {
+            let score: i64 = if id < boosts.len { boosts[id].to_i64() } else { 0 }
+            out.push(fuzzy.Ranked { index: id, score })
+        }
+        out.sort_unstable_by(|a: fuzzy.Ranked, b: fuzzy.Ranked| -> Ordering {
+            if a.score != b.score { return b.score.cmp(a.score) }
+            if paths.index_tie_break() { return a.index.cmp(b.index) }
+            std.bytes.cmp(paths.get(a.index), paths.get(b.index))
+        })
+        return out
+    }
+    let terms: Vec<CompiledTerm> = compile_terms(query)
+    let m = fuzzy.Matcher.new(.Smart)
+    for id in ids {
+        let path: [u8] = paths.get(id)
+        let keep: bool = true
+        let score: i64 = 0
+        for term in terms {
+            let hit: Option<i64> = score_term(mut m, term, path)
+            if term.negate {
+                if hit.is_some() { keep = false; break }
+            } else if hit is .Some(value) {
+                score += value
+            } else {
+                keep = false
+                break
+            }
+        }
+        if keep {
+            if id < boosts.len { score += boosts[id].to_i64() }
+            out.push(fuzzy.Ranked { index: id, score })
+        }
+    }
+    out.sort_unstable_by(|a: fuzzy.Ranked, b: fuzzy.Ranked| -> Ordering {
+        if a.score != b.score { return b.score.cmp(a.score) }
+        if paths.index_tie_break() { return a.index.cmp(b.index) }
+        std.bytes.cmp(paths.get(a.index), paths.get(b.index))
+    })
+    out
+}
+
 pub fn rank_boosted(paths: Paths, query: str, boosts: [u64]) -> Vec<fuzzy.Ranked> {
     let out: Vec<fuzzy.Ranked> = []
     if query.len == 0 {
