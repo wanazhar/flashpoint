@@ -1,8 +1,8 @@
 # Working on fpt (Blood)
 
 This directory is the primary implementation. `package.blood` has no external
-package dependencies and no FFI symbols; keep it that way. Linux aarch64 is the
-only supported target for now.
+package dependencies and no FFI symbols; keep it that way. Supported targets are
+Linux ARM64, Linux x86-64 and macOS on Apple Silicon.
 
 ## Commands
 
@@ -69,4 +69,4 @@ For release measurements, see `PERFORMANCE.md` for the edit workload and
 - Deterministic output ordering where practical; parallel buckets restore
   original file order before rendering.
 - Keep `blood check`, `blood test`, `grep_diff.py`, and `picker_pty.py` green.
-- Linux aarch64 is the only supported target for now.
+- Keep platform-specific behavior covered on Linux and macOS.

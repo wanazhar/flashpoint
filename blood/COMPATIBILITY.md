@@ -3,7 +3,7 @@
 | Area | Status |
 |---|---|
 | Path listing / filtering / multi-select | Supported |
-| Raw POSIX path bytes | Supported end to end; direct `getdents64` traversal preserves non-UTF-8 directory names |
+| Raw POSIX path bytes | Supported end to end; native directory cursors preserve non-UTF-8 names where the filesystem permits them |
 | Hidden / ignore files | Local `.gitignore`, `.ignore`, and `.git/info/exclude`; anchored paths, negation, directory-only rules, leading `**/`, trailing `/**`, and `a/**/b` forms |
 | Path index | Memory-mapped snapshot with directory and ignore-file freshness stamps, shallow refresh for file changes across up to 32 directories, checks newly created root `.git/info/exclude` |
 | Content index | Trigram Bloom index, lazily built for literal search, validated per file by length, mtime and inode. FPTCTX07 replaces older records lazily and reuses unchanged Bloom filters. A bounded optional `.delta` stores edits and is removed by `--forget` |
@@ -21,7 +21,7 @@
 | MCP | Stdio MCP server with `find_files` and `grep`, cursor pagination, and context lines |
 | Shell completions | Bash, zsh, fish, and PowerShell |
 | Daemon | Unix socket, validated snapshot refresh by polling, silent client fallback |
-| Platforms | Linux aarch64 verified; other platforms are intentionally out of scope for now |
+| Platforms | Linux ARM64, Linux x86-64 and macOS on Apple Silicon |
 | External executables at runtime | None in Blood sources |
 
 ## Regex subset

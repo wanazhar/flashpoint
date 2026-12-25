@@ -15,8 +15,8 @@ blood build --release --opt 3 --lto thin -o fpt
 ```
 
 All implementation sources live in this directory. `package.blood` has empty
-`deps`, empty `grants`, and empty `ffi` symbols. Linux aarch64 is the verified
-target.
+`deps`, empty `grants`, and empty `ffi` symbols. Release targets are Linux ARM64,
+Linux x86-64 and macOS on Apple Silicon.
 
 ## Modes
 
@@ -39,8 +39,8 @@ fpt --completions SHELL    emit bash, zsh, fish, or PowerShell completions
 
 ### Path search
 
-- Raw POSIX path bytes, including non-UTF-8 directory entries via direct
-  `getdents64` traversal and raw candidate I/O.
+- Raw POSIX path bytes, including non-UTF-8 directory entries where the filesystem allows them, via
+  Blood’s native directory cursor and raw candidate I/O.
 - Nucleo-style query atoms: fuzzy, substring, prefix, suffix, exact, negation,
   escaped markers, and smart case.
 - Nucleo-compatible smart normalization for 453 accented and compatibility

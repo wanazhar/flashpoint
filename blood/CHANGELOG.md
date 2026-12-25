@@ -15,7 +15,8 @@
   the extracted binary, manual and completions in an isolated prefix.
 - Native `.git/index` v2/v3 parser and worktree status annotations; removed the
   `git` subprocess dependency.
-- Lossless raw-byte traversal through direct `getdents64` parsing.
+- Native directory traversal and verified release packaging for Linux ARM64,
+  Linux x86-64 and macOS on Apple Silicon.
 - Expanded ignore rules: anchored paths, negation, directory-only rules, `**`
   patterns, and `.git/info/exclude`.
 - Cache eviction via `FPT_CACHE_MAX_BYTES` and `cache_dir_prune`.
