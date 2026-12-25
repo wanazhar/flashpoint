@@ -46,3 +46,7 @@ sequences use a cursor.
 
 Picker filters are part of the query. Backspace and Ctrl-U remove them.
 Ctrl-Space inserts a separator and plain Space still toggles selection.
+
+Git deletion discovery applies to explicit changed, staged and deleted
+path searches. Missing tracked names respect hidden, depth, extension
+and glob options. Tracked deletions remain visible despite ignore rules.
