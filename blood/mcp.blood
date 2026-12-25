@@ -121,6 +121,17 @@ priv fn mcp_tool_result(text: str) -> str {
     out
 }
 
+priv fn mcp_tool_result_cursor(text: str, next_cursor: str) -> str {
+    if next_cursor.len == 0u64 { return mcp_tool_result(text) }
+    let out: str = ""
+    out.push("{\"content\":[{\"type\":\"text\",\"text\":")
+    out.push(mcp_escape(text))
+    out.push("}],\"nextCursor\":")
+    out.push(mcp_escape(next_cursor))
+    out.push_byte('}')
+    out
+}
+
 priv fn mcp_find_files(o: Options, line: str) -> str needs { std.os.Libc, std.sys.Fs } {
     let query: str = json_string_value(line, "query", 0u64) ?? ""
     let root_s: str = json_string_value(line, "path", 0u64) ?? "."
@@ -130,15 +141,21 @@ priv fn mcp_find_files(o: Options, line: str) -> str needs { std.os.Libc, std.sy
     let prefixed: bool = !std.bytes.eq(root.view_of(), b".")
     let paths: Paths = collect(root, config, prefixed)
     let hits = rank(paths, query)
+    let cursor_s: str = json_string_value(line, "cursor", 0u64) ?? ""
+    let offset: u64 = cursor_s.parse_u64() ?? 0u64
     let out: str = ""
     let count: u64 = 0u64
+    let idx: u64 = 0u64
+    let next_cursor: str = ""
     for hit in hits {
-        if count >= limit { break }
+        if idx < offset { idx += 1u64; continue }
+        if count >= limit { next_cursor = "${offset + limit}"; break }
         if count > 0u64 { out.push_byte('\n') }
         out.push(std.text.from_utf8_lossy(paths.get(hit.index)))
         count += 1u64
+        idx += 1u64
     }
-    mcp_tool_result(out)
+    mcp_tool_result_cursor(out, next_cursor)
 }
 
 priv fn mcp_grep(o: Options, line: str) -> str needs { std.os.Libc, std.sys.Fs } {
@@ -147,7 +164,10 @@ priv fn mcp_grep(o: Options, line: str) -> str needs { std.os.Libc, std.sys.Fs }
     }
     let root_s: str = json_string_value(line, "path", 0u64) ?? "."
     let mode: str = json_string_value(line, "mode", 0u64) ?? "literal"
+    let cursor_s: str = json_string_value(line, "cursor", 0u64) ?? ""
+    let offset: u64 = cursor_s.parse_u64() ?? 0u64
     let limit: u64 = json_u64_value(line, "limit", 0u64) ?? 100u64
+    let context: u64 = json_u64_value(line, "context", 0u64) ?? 0u64
     let root = std.bytes.Bytes.from_vec(std.bytes.of_str(root_s))
     let config = WalkConfig.new()
     let prefixed: bool = !std.bytes.eq(root.view_of(), b".")
@@ -155,38 +175,56 @@ priv fn mcp_grep(o: Options, line: str) -> str needs { std.os.Libc, std.sys.Fs }
     let regex_mode: bool = mode == "regex"
     let re = parse_regex(pattern, false)
     let out: str = ""
-    let lines: u64 = 0u64
+    let matches_emitted: u64 = 0u64
+    let match_index: u64 = 0u64
+    let next_cursor: str = ""
+    let stop: bool = false
     for i in 0..paths.len() {
-        if lines >= limit { break }
+        if stop { break }
         let full = if prefixed { std.bytes.Bytes.from_vec(paths.get(i).to_vec()) } else { join_search_path(root.view_of(), paths.get(i)) }
         let data = std.sys.Fs.read_os(std.path.OsPath.from_bytes(full.view_of())) catch { std.sys.IoError { .. } => continue }
         if file_has_nul(data.view_of()) { continue }
         let raw: [u8] = data.view_of()
+        let spans: Vec<(u64, u64)> = []
         let line_start: u64 = 0u64
-        let line_no: u64 = 1u64
-        while line_start < raw.len && lines < limit {
+        while line_start < raw.len {
             let nl = std.bytes.find_byte(raw, line_start, raw.len, '\n')
             let line_end = if nl > line_start && raw[nl - 1u64] == '\r' { nl - 1u64 } else { nl }
-            let line_bytes: [u8] = raw[line_start..line_end]
+            spans.push((line_start, line_end))
+            if nl >= raw.len { break }
+            line_start = nl + 1u64
+        }
+        let li: u64 = 0u64
+        while li < spans.len() && !stop {
+            let (ls, le) = spans[li]
+            let line_bytes: [u8] = raw[ls..le]
             let hit: bool = if regex_mode {
                 find_matches(re, line_bytes, false).len() > 0
             } else {
                 find_literal_from(line_bytes, pattern, 0u64, false).is_some()
             }
             if hit {
-                if lines > 0u64 { out.push_byte('\n') }
-                out.push(std.text.from_utf8_lossy(paths.get(i)))
-                out.push_byte(':')
-                out.push("${line_no}: ")
-                out.push(std.text.from_utf8_lossy(line_bytes))
-                lines += 1u64
+                if match_index < offset { match_index += 1u64; li += 1u64; continue }
+                if matches_emitted >= limit { next_cursor = "${offset + limit}"; stop = true; break }
+                let lo: u64 = if li > context { li - context } else { 0u64 }
+                let hi: u64 = std.num.min(spans.len() - 1u64, li + context)
+                let ci: u64 = lo
+                while ci <= hi {
+                    let (cs, ce) = spans[ci]
+                    if out.len > 0u64 { out.push_byte('\n') }
+                    out.push(std.text.from_utf8_lossy(paths.get(i)))
+                    out.push_byte(':')
+                    out.push("${ci + 1u64}: ")
+                    out.push(std.text.from_utf8_lossy(raw[cs..ce]))
+                    ci += 1u64
+                }
+                matches_emitted += 1u64
+                match_index += 1u64
             }
-            if nl >= raw.len { break }
-            line_start = nl + 1u64
-            line_no += 1u64
+            li += 1u64
         }
     }
-    mcp_tool_result(out)
+    mcp_tool_result_cursor(out, next_cursor)
 }
 
 pub fn mcp_server(opts: Options, mut out: std.bytes.Bytes)
@@ -205,7 +243,7 @@ pub fn mcp_server(opts: Options, mut out: std.bytes.Bytes)
             let response: str = "{\"jsonrpc\":\"2.0\",\"id\":${id_raw},\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"fpt\",\"version\":\"0.1.0\"}}}\n"
             let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(response).view_of()) catch { std.sys.IoError { .. } => break }
         } else if method == "tools/list" {
-            let response: str = "{\"jsonrpc\":\"2.0\",\"id\":${id_raw},\"result\":{\"tools\":[{\"name\":\"find_files\",\"description\":\"Find files with fpt ranking\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"}}}},{\"name\":\"grep\",\"description\":\"Search file contents\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"}}}}]}}\n"
+            let response: str = "{\"jsonrpc\":\"2.0\",\"id\":${id_raw},\"result\":{\"tools\":[{\"name\":\"find_files\",\"description\":\"Find files with fpt ranking\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"},\"cursor\":{\"type\":\"string\"}}}},{\"name\":\"grep\",\"description\":\"Search file contents\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"},\"context\":{\"type\":\"number\"},\"cursor\":{\"type\":\"string\"}}}}]}}\n"
             let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(response).view_of()) catch { std.sys.IoError { .. } => break }
         } else if method == "tools/call" {
             let name: str = json_string_value(line, "name", 0u64) ?? ""
