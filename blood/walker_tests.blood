@@ -193,15 +193,17 @@ test "walk CLI globs cross directories and never reinclude exclusions" {
     }
 }
 
-test "walk preserves non-utf8 directory entry names" {
+test "walk preserves raw directory entry names" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("fpt-rawwalk")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.bytes.Bytes.from_vec(std.bytes.of_str(tmp.path()))
-        let raw_name = b"raw-\xff.txt"
+        // APFS requires UTF-8 names.
+        let raw_name: [u8] = if std.os.macos() { b"raw-\xe4\xb8\xad.txt" } else { b"raw-\xff.txt" }
         let target = std.bytes.Bytes.with_capacity(tmp.path().len + 11u64)
         target.push_str(tmp.path())
-        target.push_bytes(b"/raw-\xff.txt")
+        target.push_byte('/')
+        target.push_bytes(raw_name)
         std.sys.Fs.write_os(std.path.OsPath.from_bytes(target.view_of()), b"x")?
         let got = collect(root, WalkConfig.new(), false)
         assert got.len() == 1
