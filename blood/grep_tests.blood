@@ -63,3 +63,17 @@ test "literal candidates cross SIMD boundaries with case folding and short tails
         assert find_literal_from(data.view_of(), "MaIn", 0u64, false) is .Some(_)
     }
 }
+
+test "negative SIMD blocks preserve ordered candidates at every lane boundary" {
+    for i in 0..260u64 {
+        let data = std.bytes.Bytes.new()
+        for _ in 0..i { data.push_byte('x') }
+        data.push_str("abxabcd")
+        for _ in 0..130u64 { data.push_byte('x') }
+        let .Some(at) = find_literal_from(data.view_of(), "abcd", 0u64, false) else { assert false; return }
+        assert at == i + 3
+        assert find_literal_from(data.view_of(), "abcy", 0u64, false) is .None
+        let .Some(short) = find_literal_from(data.view_of(), "ab", 0u64, false) else { assert false; return }
+        assert short == i
+    }
+}
