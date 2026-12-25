@@ -121,3 +121,36 @@ added; re-measure these figures before making release claims:
   ls-files, git grep, and broot startup.
 - `bench/grep_diff.py` — deterministic output checks against `rg`.
 - `bench/picker_pty.py` — PTY accept, multi-select, escape, and Ctrl-C checks.
+
+## Search during edits and interactive ranking
+
+Run `python3 bench/workloads.py --blood blood/fpt --modules 10000 --rounds 10`
+from the repository root with Python 3.11+ on Linux. Increase `--modules` to
+scale the tree and `--rounds` for more stable tail estimates. The harness
+creates 100 modules per package plus three picker targets in a temporary
+directory. It isolates the home and cache directories and checks grep output
+and exit status after each change. Timings include process startup and exclude
+fixture writes. The first query starts with empty fpt caches, with file data
+already in the OS page cache.
+
+[Local samples](../bench/results/workloads-2026-12-25.json) from Linux aarch64,
+Blood 0.0.22, **development build** (`blood build`, cache fix 8dd269a combined
+with refactor e70e9ad), 10,003 small synthetic files. The first search took
+149.5 ms once. With ten rounds the nearest-rank p95 is the maximum.
+
+| Operation | Median ms | p95 ms |
+|---|---:|---:|
+| Repeat unchanged query | 17.35 | 20.08 |
+| Same-length edit toggling a match | 65.41 | 169.22 |
+| Add a nonmatching file | 153.39 | 217.66 |
+| Delete that file | 154.49 | 177.33 |
+| Picker launch to first result count | 3.36 | 5.15 |
+| Type z (3 hits) | 16.39 | 16.82 |
+| Type second z (2 hits) | 16.32 | 17.60 |
+| Type third z (1 hit) | 16.27 | 16.35 |
+
+Each picker starts after grep has refreshed the path index. A keystroke ends
+when the PTY receives both the new query and the expected hit count in one
+frame. This includes background ranking and excludes terminal display time.
+The three prefixes narrow quickly. Broad queries and real repositories with
+large files can behave differently.
