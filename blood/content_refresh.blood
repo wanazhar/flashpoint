@@ -1,0 +1,81 @@
+/// Assemble the next content snapshot from validated records and scanned bytes.
+namespace fpt
+
+priv fn indexed_scan(o: GrepOpts, re: Regex, path: std.bytes.Bytes, data: [u8], st: std.sys.Stat, refresh: bool, previous: Option<u64>) -> GrepFileResult {
+    let result = grep_process_data(o, re, path, data)
+    result.previous = previous
+    if refresh && data.len == st.len {
+        let record = std.bytes.Bytes.with_capacity(1056u64 + path.len())
+        append_content_record(mut record, path.view_of(), st, data)
+        result.record = record
+    }
+    result
+}
+
+priv fn publish_content_changes(root: std.bytes.Bytes, files: [std.bytes.Bytes], old: ContentIndex,
+                                results: [Vec<GrepFileResult>], width: u64)
+    needs { std.sys.Fs, std.sys.Env }
+{
+    let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(root.view_of())) catch { std.sys.IoError { .. } => return }
+    let changed: bool = old.root_mtime != st.modified.ns.to_u64() || old.entries_len() != files.len
+    for bucket in results {
+        for result in bucket {
+            if result.record.len() > 0 { changed = true; break }
+        }
+        if changed { break }
+    }
+    if !changed { return }
+    let target = content_index_path(root)
+    if target.len == 0 { return }
+    std.sys.Fs.make_dir_all(content_index_base()) ?? return
+
+    // Retain the already sorted index positions. Only new paths need sorting.
+    let keep: Vec<bool> = Vec.with_capacity(old.entries_len())
+    for _ in 0..old.entries_len() { keep.push(false) }
+    let updates: Vec<u64> = []
+    let count: u64 = 0
+    let size: u64 = 24
+    for i in 0..files.len {
+        let result = results[i % width][i / width]
+        if result.record.len() > 0 {
+            updates.push(i)
+        } else if result.previous is .Some(id) {
+            keep[id] = true
+        } else { continue }
+        count += 1
+        size += 1056u64 + files[i].len()
+    }
+    updates.sort_unstable_by(|a: u64, b: u64| -> Ordering {
+        std.bytes.cmp(files[a].view_of(), files[b].view_of())
+    })
+    let out = std.bytes.Bytes.with_capacity(size)
+    out.push_str(CONTENT_INDEX_MAGIC)
+    out.push_u64_le(st.modified.ns.to_u64())
+    out.push_u64_le(count)
+    let cursor: u64 = 0
+    let raw = old.raw.view_of()
+    let start: u64 = 24
+    for id in 0..old.entries_len() {
+        let off = old.offsets[id]
+        let end = if id + 1 < old.entries_len() { old.offsets[id + 1] } else { raw.len }
+        // Copy consecutive unchanged records together, breaking at a deletion
+        // or at the insertion point for the next replacement.
+        let path = raw[off + 8u64..end - 1048u64]
+        if keep[id] && (cursor == updates.len() || std.bytes.cmp(files[updates[cursor]].view_of(), path) is Ordering.Greater) { continue }
+        out.push_bytes(raw[start..off])
+        while cursor < updates.len() {
+            let i = updates[cursor]
+            if std.bytes.cmp(files[i].view_of(), path) is Ordering.Greater { break }
+            out.push_bytes(results[i % width][i / width].record.view_of())
+            cursor += 1
+        }
+        start = if keep[id] { off } else { end }
+    }
+    if start < raw.len { out.push_bytes(raw[start..raw.len]) }
+    while cursor < updates.len() {
+        let i = updates[cursor]
+        out.push_bytes(results[i % width][i / width].record.view_of())
+        cursor += 1
+    }
+    std.sys.Fs.write_atomic(target, out.view_of()) ?? return
+}

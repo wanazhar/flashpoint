@@ -1,7 +1,7 @@
 /// Persistent content trigram Bloom index for fast literal pruning.
 namespace fpt
 
-priv const CONTENT_INDEX_MAGIC: str = "FPTCTX03"
+priv const CONTENT_INDEX_MAGIC: str = "FPTCTX04"
 
 pub struct ContentIndex {
     pub raw: std.bytes.Bytes,
@@ -100,18 +100,24 @@ pub fn build_content_index(root: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std
         let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(full.view_of())) catch { std.sys.IoError { .. } => continue }
         if !(st.kind is std.sys.FileKind.File) { continue }
         let data = std.sys.Fs.read_os(std.path.OsPath.from_bytes(full.view_of())) catch { std.sys.IoError { .. } => continue }
-        let bloom = content_bloom(data.view_of())
+        if data.len() != st.len { continue }
         count += 1
-        entries.push_u64_le(rel.len)
-        entries.push_bytes(rel)
-        entries.push_u64_le(st.len)
-        entries.push_u64_le(st.modified.ns.to_u64())
-        for w in 0..128u64 { entries.push_u64_le(bloom[w]) }
+        append_content_record(mut entries, rel, st, data.view_of())
     }
     payload.push_u64_le(count)
     payload.push_bytes(entries.view_of())
     std.sys.Fs.write_atomic(out_path, payload.view_of()) ?? return 0u64
     count
+}
+
+priv fn append_content_record(mut out: std.bytes.Bytes, path: [u8], st: std.sys.Stat, data: [u8]) {
+    let bloom = content_bloom(data)
+    out.push_u64_le(path.len)
+    out.push_bytes(path)
+    out.push_u64_le(st.len)
+    out.push_u64_le(st.modified.ns.to_u64())
+    out.push_u64_le(st.inode)
+    for w in 0..128u64 { out.push_u64_le(bloom[w]) }
 }
 
 priv fn full_path(root: [u8], rel: [u8]) -> std.bytes.Bytes {
@@ -124,16 +130,24 @@ priv fn full_path(root: [u8], rel: [u8]) -> std.bytes.Bytes {
 }
 
 pub fn load_content_index(root: std.bytes.Bytes) -> Option<ContentIndex> needs { std.sys.Fs, std.sys.Env } {
+    let .Some(index) = read_content_snapshot(root) else { return .None }
+    let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(root.view_of())) catch { std.sys.IoError { .. } => return .None }
+    if st.modified.ns.to_u64() != index.root_mtime { return .None }
+    .Some(index)
+}
+
+// A stale directory stamp invalidates membership. Individual records can
+// still be reused against a separately enumerated and stat-checked file list.
+priv fn read_content_snapshot(root: std.bytes.Bytes) -> Option<ContentIndex> needs { std.sys.Fs, std.sys.Env } {
     let path = content_index_path(root)
     if path.len == 0 { return .None }
     let data: Vec<u8> = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return .None }
     let raw: std.bytes.Bytes = std.bytes.Bytes.from_vec(data)
     let bytes: [u8] = raw.view_of()
-    if bytes.len < 24 || !std.bytes.eq(bytes[0..8], b"FPTCTX03") { return .None }
+    if bytes.len < 24 || !std.bytes.eq(bytes[0..8], b"FPTCTX04") { return .None }
     let root_mtime: u64 = load_u64(bytes, 8u64) ?? return .None
-    let root_st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(root.view_of())) catch { std.sys.IoError { .. } => return .None }
-    if root_st.modified.ns.to_u64() != root_mtime { return .None }
     let count: u64 = load_u64(bytes, 16u64) ?? return .None
+    if count > (bytes.len - 24u64) / 1056u64 { return .None }
     let offsets: Vec<u64> = Vec.with_capacity(count)
     let at: u64 = 24u64
     let pos: u64 = at
@@ -141,10 +155,12 @@ pub fn load_content_index(root: std.bytes.Bytes) -> Option<ContentIndex> needs {
         if pos + 8u64 > bytes.len() { return .None }
         offsets.push(pos)
         let plen: u64 = load_u64(bytes, pos) ?? return .None
-        let step: u64 = 8u64 + plen + 16u64 + 1024u64
+        if plen > bytes.len - pos { return .None }
+        let step: u64 = plen + 1056u64
         if pos + step > bytes.len() { return .None }
         pos += step
     }
+    if pos != bytes.len { return .None }
     .Some(ContentIndex { raw, offsets, root_mtime })
 }
 
@@ -183,15 +199,22 @@ pub fn ContentIndex.entry_mtime(c: ContentIndex, i: u64) -> u64 {
     load_u64(raw, off + 8u64 + plen + 8u64) ?? 0u64
 }
 
-pub fn ContentIndex.entry_fresh(c: ContentIndex, i: u64, len: u64, mtime: u64) -> bool {
-    c.entry_len(i) == len && c.entry_mtime(i) == mtime
+pub fn ContentIndex.entry_inode(c: ContentIndex, i: u64) -> u64 {
+    let off = c.offsets[i]
+    let raw = c.raw.view_of()
+    let plen = load_u64(raw, off) ?? 0u64
+    load_u64(raw, off + 24u64 + plen) ?? 0u64
+}
+
+pub fn ContentIndex.entry_fresh(c: ContentIndex, i: u64, len: u64, mtime: u64, inode: u64) -> bool {
+    c.entry_len(i) == len && c.entry_mtime(i) == mtime && c.entry_inode(i) == inode
 }
 
 pub fn ContentIndex.entry_may_contain_sparse(c: ContentIndex, i: u64, sparse: [(u64, u64)]) -> bool {
     let off: u64 = c.offsets[i]
     let raw: [u8] = c.raw.view_of()
     let plen: u64 = load_u64(raw, off) ?? 0u64
-    let bloom_off: u64 = off + 8u64 + plen + 16u64
+    let bloom_off: u64 = off + 8u64 + plen + 24u64
     for (word, bits) in sparse {
         let v: u64 = load_u64(raw, bloom_off + word * 8u64) ?? 0u64
         if (v & bits) != bits { return false }
