@@ -103,6 +103,7 @@ priv fn emit_regex_only(o: GrepOpts, re: Regex, path: [u8], data: [u8], mut out:
 }
 
 priv fn regex_chunkable(re: Regex) -> bool {
+    if re.nfa { return false }
     for alt in re.alts {
         let required: bool = false
         for tok in alt {

@@ -82,6 +82,7 @@ priv fn match_sequence(toks: [Tok], text: [u8], start: u64, ignore_case: bool) -
 /// Compute each (token, position) once instead of recursively trying partitions.
 /// Reuse the result across all successive matches on this subject.
 priv fn regex_ends(re: Regex, text: [u8]) -> Vec<u64> {
+    if re.nfa { return [] }
     let quantified: bool = false
     for alt in re.alts {
         for t in alt {
@@ -135,7 +136,76 @@ priv fn regex_ends(re: Regex, text: [u8]) -> Vec<u64> {
     ends
 }
 
+priv struct NfaThread {
+    pc: u64,
+    start: u64,
+}
+
+priv fn nfa_add_thread(mut list: Vec<NfaThread>, mut visited: Vec<u64>, gen: u64, re: Regex, pc: u64, start: u64, text: [u8], pos: u64) {
+    let stack: Vec<u64> = [pc]
+    while stack.len() > 0u64 {
+        let cur: u64 = stack[stack.len() - 1u64]
+        stack.truncate(stack.len() - 1u64)
+        if cur >= re.prog.len() { continue }
+        if visited[cur] == gen { continue }
+        visited[cur] = gen
+        let inst = re.prog[cur]
+        if inst.kind is InstKind.Jump {
+            stack.push(inst.x)
+        } else if inst.kind is InstKind.Split {
+            stack.push(inst.y)
+            stack.push(inst.x)
+        } else if inst.kind is InstKind.Assert {
+            if match_one(re.tokens[inst.tok], text, pos, re.ignore_case).is_some() { stack.push(inst.x) }
+        } else if inst.kind is InstKind.Consume || inst.kind is InstKind.Match {
+            list.push(NfaThread { pc: cur, start })
+        }
+    }
+}
+
+priv fn regex_find_nfa(re: Regex, text: [u8], from: u64) -> Option<(u64, u64)> {
+    if re.prog.len() == 0u64 { return .None }
+    let visited: Vec<u64> = Vec.with_capacity(re.prog.len())
+    for _ in 0..re.prog.len() { visited.push(0u64) }
+    let cur: Vec<NfaThread> = []
+    let next: Vec<NfaThread> = []
+    let gen: u64 = 0u64
+    let matched: Option<(u64, u64)> = .None
+    let p: u64 = from
+    while p <= text.len {
+        gen += 1u64
+        if matched is .None {
+            nfa_add_thread(mut cur, mut visited, gen, re, re.start, p, text, p)
+        }
+        gen += 1u64
+        next.clear()
+        let i: u64 = 0u64
+        while i < cur.len() {
+            let th = cur[i]
+            i += 1u64
+            let inst = re.prog[th.pc]
+            if inst.kind is InstKind.Match {
+                matched = .Some((th.start, p))
+                break
+            }
+            if inst.kind is InstKind.Consume && p < text.len {
+                if match_one(re.tokens[inst.tok], text, p, re.ignore_case).is_some() {
+                    nfa_add_thread(mut next, mut visited, gen, re, inst.x, th.start, text, p + 1u64)
+                }
+            }
+        }
+        if p == text.len { break }
+        std.mem.swap(mut cur, mut next)
+        p += 1u64
+        if cur.len() == 0u64 {
+            if matched is .Some(_) { break }
+        }
+    }
+    matched
+}
+
 priv fn regex_find(re: Regex, text: [u8], from: u64, ends: [u64]) -> Option<(u64, u64)> {
+    if re.nfa { return regex_find_nfa(re, text, from) }
     if ends.len > 0 {
         for i in from..ends.len {
             if ends[i] != u64.MAX { return .Some((i, ends[i])) }
@@ -435,6 +505,7 @@ priv fn literal_match_exists(re: Regex, text: [u8], word: bool) -> bool {
 }
 
 priv fn regex_cross_line_safe(re: Regex) -> bool {
+    if re.nfa { return false }
     for alt in re.alts {
         for tok in alt {
             if (tok.kind is TokKind.Start) || (tok.kind is TokKind.End) || (tok.kind is TokKind.Boundary) { return false }
