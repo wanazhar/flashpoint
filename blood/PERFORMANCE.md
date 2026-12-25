@@ -235,3 +235,13 @@ a warmup. In the ten-round [before](../bench/results/scan-before.json) and
 [after](../bench/results/scan-after.json) runs, fpt moved from 48.44 to
 46.18 ms for `main` and 48.17 to 47.85 ms for an absent string. Ripgrep
 measured 52.79 and 39.20 ms respectively in the latter run.
+
+## Allocation and memory baseline
+
+Run `python3 bench/memory.py --blood blood/fpt` on Linux with GNU time and
+glibc memusage. The [Blood 0.0.23 release samples](../bench/results/memory-0.0.23.json)
+use 100,000 matching stdin paths and an unindexed literal scan of /usr/include.
+RSS is the maximum resident set of a separate, uninstrumented process in KiB.
+Heap figures cover malloc, calloc and realloc observed by memusage. They exclude
+direct mappings and cannot count suballocations inside arenas. The harness
+requires identical output from both runs. No profiler ships with fpt.
