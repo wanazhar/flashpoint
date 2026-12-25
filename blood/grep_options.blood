@@ -1,0 +1,221 @@
+/// Argument translation and option parsing.
+namespace fpt
+
+/// Translate `--grep PATTERN` and `--grep=PATTERN` into a compact argument vector.
+pub fn grep_args(raw: [std.bytes.Bytes]) -> Option<Vec<std.bytes.Bytes>> {
+    let found: bool = false
+    let cache: bool = true
+    let literal: bool = false
+    for arg in raw {
+        let bytes: [u8] = arg.view_of()
+        if !literal && std.bytes.eq(bytes, b"--") {
+            literal = true
+        } else if !literal && std.bytes.eq(bytes, b"--grep") {
+            found = true
+        } else if !literal && bytes.len > 7 && std.bytes.eq(bytes[0..7], b"--grep=") {
+            found = true
+        } else if !literal && std.bytes.eq(bytes, b"--cache") {
+            cache = false
+        } else if !literal && std.bytes.eq(bytes, b"--no-cache") {
+            cache = false
+        }
+    }
+    if !found { return .None }
+    let out: Vec<std.bytes.Bytes> = []
+    if cache { out.push(std.bytes.Bytes.from_vec(std.bytes.of_str("--cache"))) }
+    literal = false
+    for arg in raw {
+        let bytes: [u8] = arg.view_of()
+        if !literal && std.bytes.eq(bytes, b"--") {
+            literal = true
+            out.push(arg.clone())
+        } else if !literal && std.bytes.eq(bytes, b"--grep") {
+            found = true
+        } else if !literal && bytes.len > 7 && std.bytes.eq(bytes[0..7], b"--grep=") {
+            found = true
+            out.push(std.bytes.Bytes.from_vec(bytes[7..bytes.len].to_vec()))
+        } else {
+            out.push(arg.clone())
+        }
+    }
+    .Some(out)
+}
+
+priv fn grep_conflicts(raw: [std.bytes.Bytes]) -> bool {
+    for arg in raw {
+        if std.bytes.eq(arg.view_of(), b"--") { return false }
+        if std.bytes.eq(arg.view_of(), b"--list") || std.bytes.eq(arg.view_of(), b"--files") || std.bytes.eq(arg.view_of(), b"--filter") {
+            return true
+        }
+    }
+    false
+}
+
+struct GrepOpts {
+    patterns: Vec<str> = [],
+    paths: Vec<std.bytes.Bytes> = [],
+    literal: bool = false,
+    ignore_case: bool = false,
+    word: bool = false,
+    invert: bool = false,
+    files_only: bool = false,
+    count: bool = false,
+    only_matching: bool = false,
+    vimgrep: bool = false,
+    json: bool = false,
+    hidden: bool = false,
+    no_ignore: bool = false,
+    before: u64 = 0,
+    after: u64 = 0,
+    replace: Option<str> = .None,
+    line_numbers: bool = false,
+    smart_case: bool = false,
+    no_filename: bool = false,
+    with_filename: bool = false,
+    quiet: bool = false,
+    max_count: u64 = 0u64,
+    glob_includes: Vec<str> = [],
+    glob_excludes: Vec<str> = [],
+    no_cache: bool = false,
+}
+
+priv fn arg_str(arg: std.bytes.Bytes) -> str {
+    std.text.from_utf8_lossy(arg.view_of())
+}
+
+priv fn parse_grep_opts(args: Vec<std.bytes.Bytes>) -> GrepOpts {
+    let o = GrepOpts {}
+    let positional: Vec<std.bytes.Bytes> = []
+    let i: u64 = 0
+    let literal: bool = false
+    while i < args.len() {
+        let arg = args[i]
+        let raw: [u8] = arg.view_of()
+        i += 1
+        if literal {
+            positional.push(arg.clone())
+            continue
+        }
+        if std.bytes.eq(raw, b"--") { literal = true; continue }
+        if std.bytes.eq(raw, b"--hidden") { o.hidden = true; continue }
+        if std.bytes.eq(raw, b"--no-ignore") { o.no_ignore = true; continue }
+        if std.bytes.eq(raw, b"--vimgrep") { o.vimgrep = true; continue }
+        if std.bytes.eq(raw, b"--json") { o.json = true; continue }
+        if std.bytes.eq(raw, b"--fixed-strings") { o.literal = true; continue }
+        if std.bytes.eq(raw, b"--ignore-case") { o.ignore_case = true; continue }
+        if std.bytes.eq(raw, b"--word-regexp") { o.word = true; continue }
+        if std.bytes.eq(raw, b"--invert-match") { o.invert = true; continue }
+        if std.bytes.eq(raw, b"--files-with-matches") { o.files_only = true; continue }
+        if std.bytes.eq(raw, b"--count") { o.count = true; continue }
+        if std.bytes.eq(raw, b"--only-matching") { o.only_matching = true; continue }
+        if std.bytes.eq(raw, b"--line-number") { o.line_numbers = true; continue }
+        if std.bytes.eq(raw, b"--smart-case") { o.smart_case = true; continue }
+        if std.bytes.eq(raw, b"--no-filename") { o.no_filename = true; continue }
+        if std.bytes.eq(raw, b"--with-filename") { o.with_filename = true; continue }
+        if std.bytes.eq(raw, b"--quiet") { o.quiet = true; continue }
+        if std.bytes.eq(raw, b"--pcre2") || std.bytes.eq(raw, b"-P") { continue }
+        if std.bytes.eq(raw, b"--heading") || std.bytes.eq(raw, b"--no-heading") || std.bytes.eq(raw, b"--multiline") || std.bytes.eq(raw, b"--no-messages") { continue }
+        if std.bytes.eq(raw, b"--column") || std.bytes.eq(raw, b"--byte-offset") { continue }
+        if raw.len >= 8 && std.bytes.eq(raw[0..8], b"--color=") { continue }
+        if std.bytes.eq(raw, b"--color") { continue }
+        if std.bytes.eq(raw, b"--max-columns") {
+            if i < args.len() { i += 1 }
+            continue
+        }
+        if std.bytes.eq(raw, b"--max-count") || std.bytes.eq(raw, b"-m") {
+            if i < args.len() { o.max_count = arg_str(args[i]).parse_u64() ?? 0u64; i += 1 }
+            continue
+        }
+        if std.bytes.eq(raw, b"--glob") || std.bytes.eq(raw, b"-g") {
+            if i < args.len() {
+                let pat = arg_str(args[i]); i += 1
+                if pat.starts_with("!") { o.glob_excludes.push(pat[1..pat.len].clone()) }
+                else { o.glob_includes.push(pat) }
+            }
+            continue
+        }
+        if std.bytes.eq(raw, b"--cache") { continue }
+        if std.bytes.eq(raw, b"--no-cache") { o.no_cache = true; continue }
+        if std.bytes.eq(raw, b"-e") || std.bytes.eq(raw, b"--regexp") {
+            if i < args.len() { o.patterns.push(arg_str(args[i])); i += 1 }
+            continue
+        }
+        if std.bytes.eq(raw, b"--replace") || std.bytes.eq(raw, b"-r") {
+            if i < args.len() { o.replace = .Some(arg_str(args[i])); i += 1 }
+            continue
+        }
+        if std.bytes.eq(raw, b"--context") || std.bytes.eq(raw, b"-C") || std.bytes.eq(raw, b"--after-context") || std.bytes.eq(raw, b"-A") || std.bytes.eq(raw, b"--before-context") || std.bytes.eq(raw, b"-B") {
+            let is_c: bool = std.bytes.eq(raw, b"-C") || std.bytes.eq(raw, b"--context")
+            let is_a: bool = std.bytes.eq(raw, b"-A") || std.bytes.eq(raw, b"--after-context")
+            let value: u64 = if i < args.len() {
+                let v = arg_str(args[i])
+                i += 1
+                v.parse_u64() ?? 0u64
+            } else { 0u64 }
+            if is_c { o.before = value; o.after = value }
+            else if is_a { o.after = value } else { o.before = value }
+            continue
+        }
+        if raw.len > 1 && raw[0] == '-' && raw[1] != '-' {
+            let j: u64 = 1
+            while j < raw.len {
+                let c: u8 = raw[j]
+                if c == 'i' { o.ignore_case = true }
+                else if c == 'w' { o.word = true }
+                else if c == 'F' { o.literal = true }
+                else if c == 'v' { o.invert = true }
+                else if c == 'l' { o.files_only = true }
+                else if c == 'c' { o.count = true }
+                else if c == 'o' { o.only_matching = true }
+                else if c == 'n' { o.line_numbers = true }
+                else if c == 'S' { o.smart_case = true }
+                else if c == 'q' { o.quiet = true }
+                else if c == 'P' || c == 'U' { }
+                else if c == 'b' { }
+                else if c == 'm' {
+                    let val: str = if j + 1 < raw.len { std.text.from_utf8_lossy(raw[j + 1..raw.len]) }
+                        else if i < args.len() { let v = arg_str(args[i]); i += 1; v } else { "" }
+                    o.max_count = val.parse_u64() ?? 0u64
+                    j = raw.len
+                    continue
+                }
+                else if c == 'e' || c == 'r' || c == 'C' || c == 'A' || c == 'B' {
+                    let val: str = if j + 1 < raw.len { std.text.from_utf8_lossy(raw[j + 1..raw.len]) }
+                        else if i < args.len() { let v = arg_str(args[i]); i += 1; v } else { "" }
+                    if c == 'e' { o.patterns.push(val) }
+                    else if c == 'r' { o.replace = .Some(val) }
+                    else {
+                        let n: u64 = val.parse_u64() ?? 0u64
+                        if c == 'C' { o.before = n; o.after = n }
+                        else if c == 'A' { o.after = n } else { o.before = n }
+                    }
+                    j = raw.len
+                    continue
+                }
+                j += 1
+            }
+            continue
+        }
+        positional.push(arg.clone())
+    }
+    if o.patterns.len() == 0 && positional.len() > 0 {
+        o.patterns.push(arg_str(positional[0]))
+        let rest: Vec<std.bytes.Bytes> = []
+        for k in 1..positional.len() { rest.push(positional[k].clone()) }
+        o.paths = rest
+    } else {
+        o.paths = positional
+    }
+    if o.paths.len() == 0 { o.paths.push(std.bytes.Bytes.from_vec(std.bytes.of_str("."))) }
+    if o.smart_case && !o.ignore_case {
+        let any_upper: bool = false
+        for pat in o.patterns {
+            for i in 0..pat.len {
+                let b: u8 = pat.byte(i)
+                if b >= 'A' && b <= 'Z' { any_upper = true }
+            }
+        }
+        if !any_upper { o.ignore_case = true }
+    }
+    o
+}
