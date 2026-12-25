@@ -37,3 +37,19 @@ test "picker applies only results for the current query" {
     assert picker.hits().len() == 1
     assert picker.hits()[0].index == 1
 }
+
+test "only the current result ends fast picker polling" {
+    let ch = std.sync.Channel.new<RankMsg>(2)
+    defer std.sync.Channel.release(ch)
+    let picker = PickerState.new(move picker_paths(["alpha", "beta"]))
+    let _ = picker.handle_key(picker_key('b'))
+    let pending: bool = true
+    let dirty: bool = false
+    let _ = ch.try_send(RankMsg.Ranked { query: "a", hits: [] })
+    drain_results(ch, mut picker, mut dirty, mut pending)
+    assert pending && !dirty
+    let _ = ch.try_send(RankMsg.Ranked { query: "b", hits: [Ranked { index: 1, score: 2 }] })
+    drain_results(ch, mut picker, mut dirty, mut pending)
+    assert !pending && dirty
+    assert picker.hits()[0].index == 1
+}
