@@ -24,29 +24,60 @@
 </div>
 
 `fpt` is a fast file finder and content search tool rewritten from scratch in
-[Blood](https://github.com/anomalyco/blood). The original Rust workspace stays
-in the repository as a behavioral and performance reference.
+[Blood](https://github.com/anomalyco/blood). This repository is the `fpt`
+project; the Blood implementation source is under [`blood/`](blood/). The
+original Rust workspace stays in the repository as a behavioral and
+performance reference.
 
 ---
 
-## ⚡ Quick start
+## ⚡ Install and run fpt
+
+`fpt` is the program you install. Blood is the language it is written in; you do
+not need a Blood compiler to use a release build.
+
+### Install a release
+
+Download the archive for your platform from the releases page, verify its
+SHA-256, and put `fpt` on your `PATH`:
+
+```sh
+tar xzf fpt-0.1.0-linux-aarch64.tar.gz
+./fpt --version
+```
+
+Or install into `~/.local` from a source checkout after building:
+
+```sh
+./blood/install.sh
+```
+
+### Use it
+
+```sh
+fpt                     # interactive picker on a TTY
+fpt PATTERN             # ranked path search
+fpt --filter PATTERN    # filter stdin candidates
+fpt --list [ROOT]       # list searchable files
+fpt --grep PATTERN      # ripgrep-style content search
+fpt --fuzzy-grep PAT    # time-budgeted fuzzy content search
+fpt --index [ROOT]      # build path + content indexes
+fpt --info [ROOT]       # inspect indexes and caches
+fpt --forget [ROOT]     # clear indexes and caches
+```
+
+### Build from source (contributors)
+
+Building `fpt` from source requires the Blood compiler (`>= 0.0.22`) on `PATH`.
+The source lives under `blood/`:
 
 ```sh
 cd blood
 blood build --release --opt 3 --lto thin -o fpt
-
-./fpt                     # interactive picker on a TTY
-./fpt PATTERN             # ranked path search
-./fpt --filter PATTERN    # filter stdin candidates
-./fpt --list [ROOT]       # list searchable files
-./fpt --grep PATTERN      # ripgrep-style content search
-./fpt --fuzzy-grep PAT    # time-budgeted fuzzy content search
-./fpt --index [ROOT]      # build path + content indexes
-./fpt --info [ROOT]       # inspect indexes and caches
-./fpt --forget [ROOT]     # clear indexes and caches
+./fpt --help
 ```
 
-Build requirement: the Blood compiler (`>= 0.0.22`) on `PATH`. Nothing else.
+Then return to the repository root to run the install script or benchmarks.
 
 ---
 
@@ -115,7 +146,7 @@ ripgrep-compatible formatting switches.
 
 ---
 
-## 🧪 Verification
+## 🧪 Verification (contributors)
 
 ```sh
 cd blood
