@@ -13,7 +13,7 @@
 | Capture groups / PCRE | No capture groups or PCRE2 support. Both `$0` and `$1` expand to the whole match |
 | JSON output | `begin`, `match`, `end`, and `summary` records compatible with tested fixtures |
 | Interactive picker | Async ranking and previews, multi-select, help, mouse, and preview scrolling |
-| Git status | Native `.git/index` v2/v3 plus worktree metadata: modified, deleted, type change, and untracked; staged-vs-`HEAD` object/pack decoding pending |
+| Git status | Native `.git/index` v2/v3 plus worktree metadata: staged additions, modifications, deletions and type changes against `HEAD` from loose or packed objects; worktree modifications, deletions, type changes, and untracked files |
 | Shell completions | Bash, zsh, fish, and PowerShell |
 | Daemon | Unix socket, validated snapshot refresh by polling, silent client fallback |
 | Platforms | Linux aarch64 verified; other platforms are intentionally out of scope for now |

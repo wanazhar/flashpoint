@@ -59,14 +59,61 @@ priv fn synthetic_index(name: str, size: u32, sha: [u8; 20]) -> std.bytes.Bytes 
     out
 }
 
+priv fn write_git_object(git_dir: str, kind: str, data: [u8]) -> [u8; 20] needs { std.sys.Fs } fails { std.sys.IoError } {
+    let body = std.bytes.Bytes.new()
+    body.push_str(kind)
+    body.push_byte(' ')
+    body.push_str("${data.len}")
+    body.push_byte(0u8)
+    body.push_bytes(data)
+    let hash = std.crypto.Sha1.new()
+    hash.update(body.view_of())
+    let sha: [u8; 20] = hash.finish()
+    let compressed = std.compress.deflate.deflate_zlib(body.view_of())
+    let hex: str = hex20(sha)
+    let objects = std.path.join(git_dir, "objects")
+    let prefix_dir = std.path.join(objects, hex[0..2].clone())
+    std.sys.Fs.make_dir_all(prefix_dir)?
+    let object_path = std.path.join(prefix_dir, hex[2..40].clone())
+    std.sys.Fs.write(object_path, compressed)?
+    sha
+}
+
+priv fn commit_head(tmp_root: str, tree_sha: [u8; 20]) -> [u8; 20] needs { std.sys.Fs } fails { std.sys.IoError } {
+    let git_dir = std.path.join(tmp_root, ".git")
+    std.sys.Fs.write(std.path.join(git_dir, "HEAD"), b"ref: refs/heads/main\n")?
+    std.sys.Fs.make_dir_all(std.path.join(git_dir, "refs/heads"))?
+    let commit = std.bytes.Bytes.new()
+    commit.push_str("tree ")
+    commit.push_str(hex20(tree_sha))
+    commit.push_str("\nauthor A <a@example.com> 0 +0000\ncommitter A <a@example.com> 0 +0000\n\nmsg\n")
+    let commit_sha = write_git_object(git_dir, "commit", commit.view_of())?
+    std.sys.Fs.write(std.path.join(git_dir, "refs/heads/main"), std.bytes.of_str("${hex20(commit_sha)}\n"))?
+    commit_sha
+}
+
+priv fn tree_with_file(tmp_root: str, name: str, blob_sha: [u8; 20]) -> [u8; 20] needs { std.sys.Fs } fails { std.sys.IoError } {
+    let git_dir = std.path.join(tmp_root, ".git")
+    let tree = std.bytes.Bytes.new()
+    tree.push_str("100644 ")
+    tree.push_str(name)
+    tree.push_byte(0u8)
+    for b in blob_sha { tree.push_byte(b) }
+    write_git_object(git_dir, "tree", tree.view_of())?
+}
+
 test "native git annotations detect clean modified deleted and untracked files" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("fpt-git-status")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        std.sys.Fs.make_dir_all(std.path.join(tmp.path(), ".git"))?
-        let sha = b"\xa9\x99\x3e\x36\x47\x06\x81\x6a\xba\x3e\x25\x71\x78\x50\xc2\x6c\x9c\xd0\xd8\x9d"
-        let idx = synthetic_index("a.txt", 3u32, sha)
-        std.sys.Fs.write(std.path.join(tmp.path(), ".git/index"), std.bytes.Bytes.into_vec(move idx))?
+        let git_dir = std.path.join(tmp.path(), ".git")
+        std.sys.Fs.make_dir_all(git_dir)?
+        std.sys.Fs.make_dir_all(std.path.join(git_dir, "objects"))?
+        let blob_sha = write_git_object(git_dir, "blob", b"abc")?
+        let tree_sha = tree_with_file(tmp.path(), "a.txt", blob_sha)?
+        let _ = commit_head(tmp.path(), tree_sha)?
+        let idx = synthetic_index("a.txt", 3u32, blob_sha)
+        std.sys.Fs.write(std.path.join(git_dir, "index"), std.bytes.Bytes.into_vec(move idx))?
         std.sys.Fs.write(std.path.join(tmp.path(), "a.txt"), b"abc")?
         let root = std.bytes.Bytes.from_vec(std.bytes.of_str(tmp.path()))
         let names: Vec<std.bytes.Bytes> = [
@@ -84,5 +131,25 @@ test "native git annotations detect clean modified deleted and untracked files" 
         std.sys.Fs.remove(std.path.join(tmp.path(), "a.txt"))?
         let gone = git_annotations(root, names.view_of())
         assert gone[0] is GitStatus.Deleted
+        // Staged modification: index matches the worktree but differs from HEAD.
+        let new_sha = write_git_object(git_dir, "blob", b"abcd")?
+        let staged_idx = synthetic_index("a.txt", 4u32, new_sha)
+        std.sys.Fs.write(std.path.join(git_dir, "index"), std.bytes.Bytes.into_vec(move staged_idx))?
+        std.sys.Fs.write(std.path.join(tmp.path(), "a.txt"), b"abcd")?
+        let staged = git_annotations(root, names.view_of())
+        assert staged[0] is GitStatus.Staged
+        // Modify the worktree again after staging.
+        std.sys.Fs.write(std.path.join(tmp.path(), "a.txt"), b"abcde")?
+        let both = git_annotations(root, names.view_of())
+        assert both[0] is GitStatus.ModifiedStaged
+        // Staged deletion: remove the file from the index and the worktree.
+        let empty_idx = synthetic_index("b.txt", 3u32, write_git_object(git_dir, "blob", b"new")?)
+        std.sys.Fs.write(std.path.join(git_dir, "index"), std.bytes.Bytes.into_vec(move empty_idx))?
+        std.sys.Fs.remove(std.path.join(tmp.path(), "a.txt"))?
+        let deleted = git_annotations(root, names.view_of())
+        assert deleted[0] is GitStatus.Deleted
+        // A brand-new index entry absent from HEAD is staged.
+        let added = git_annotations(root, names.view_of())
+        assert added[1] is GitStatus.Staged
     }
 }

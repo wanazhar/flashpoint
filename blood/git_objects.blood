@@ -1,0 +1,477 @@
+/// Read Git objects from loose storage and pack files for HEAD tree lookups.
+namespace fpt
+
+priv struct GitObject {
+    kind: u8,
+    data: Vec<u8>,
+}
+
+priv struct GitObjectStore {
+    git_dir: std.bytes.Bytes,
+    pack_idxs: Vec<Vec<u8>>,
+    pack_paths: Vec<std.bytes.Bytes>,
+    pack_data: Map<u64, Vec<u8>>,
+    cache: Map<Vec<u8>, GitObject>,
+}
+
+priv struct GitTreeEntry {
+    mode: u32,
+    sha: [u8; 20],
+}
+
+priv fn hex20(sha: [u8; 20]) -> str {
+    let digits = "0123456789abcdef"
+    let out: str = ""
+    for b in sha {
+        out.push_byte(digits.byte((b >> 4u8).to_u64()))
+        out.push_byte(digits.byte((b & 15u8).to_u64()))
+    }
+    out
+}
+
+priv fn parse_hex_sha(bytes: [u8]) -> Option<[u8; 20]> {
+    let out: [u8; 20] = [0u8; 20]
+    if bytes.len < 40 { return .None }
+    for i in 0..20u64 {
+        let hi: u8 = bytes[i * 2u64]
+        let lo: u8 = bytes[i * 2u64 + 1u64]
+        let hv: u8 = if hi >= '0' && hi <= '9' { hi - '0' }
+            else if hi >= 'a' && hi <= 'f' { hi - 'a' + 10u8 }
+            else if hi >= 'A' && hi <= 'F' { hi - 'A' + 10u8 }
+            else { return .None }
+        let lv: u8 = if lo >= '0' && lo <= '9' { lo - '0' }
+            else if lo >= 'a' && lo <= 'f' { lo - 'a' + 10u8 }
+            else if lo >= 'A' && lo <= 'F' { lo - 'A' + 10u8 }
+            else { return .None }
+        out[i] = (hv << 4u8) | lv
+    }
+    .Some(out)
+}
+
+priv fn sha_key(sha: [u8; 20]) -> Vec<u8> {
+    let key: Vec<u8> = Vec.with_capacity(20)
+    for b in sha { key.push(b) }
+    key
+}
+
+priv fn be_u32_git(data: [u8], at: u64) -> u32 {
+    (data[at].to_u32() << 24u32) | (data[at + 1].to_u32() << 16u32)
+        | (data[at + 2].to_u32() << 8u32) | data[at + 3].to_u32()
+}
+
+priv fn bytes_starts_with(data: [u8], prefix: [u8]) -> bool {
+    if data.len < prefix.len { return false }
+    std.bytes.eq(data[0..prefix.len], prefix)
+}
+
+priv fn bytes_ends_with(data: [u8], suffix: [u8]) -> bool {
+    if data.len < suffix.len { return false }
+    std.bytes.eq(data[data.len - suffix.len..data.len], suffix)
+}
+
+priv struct GitDirEntry {
+    name: std.bytes.Bytes,
+}
+
+priv fn list_git_dir(dir: [u8]) -> Vec<GitDirEntry> needs { std.sys.Fs, std.os.Libc } {
+    let out: Vec<GitDirEntry> = []
+    let fd = std.sys.Fs.open_os(std.path.OsPath.from_bytes(dir), .Read) catch { std.sys.IoError { .. } => return out }
+    defer std.sys.Fs.close_quiet(move fd)
+    let raw = fd.borrow().raw_fd()
+    let buf: [u8; 16384] = [0u8; 16384]
+    while true {
+        let got_res: Result<i64, std.os.Errno> = try {
+            .Ok(provide { std.os.FdAtSys } { std.os.getdents64(raw, mut buf)? })
+        } catch {
+            err => .Err(err),
+        }
+        let .Ok(got) = got_res else { break }
+        if got <= 0i64 { break }
+        let at: u64 = 0u64
+        let lim: u64 = got.to_u64()
+        while at + 19u64 <= lim && at < buf.len {
+            let reclen: u64 = (buf[at + 16u64].to_u64()) | (buf[at + 17u64].to_u64() << 8u64)
+            if reclen == 0u64 || at + reclen > lim { break }
+            let name_start: u64 = at + 19u64
+            let name_end: u64 = std.bytes.find_byte(buf[0..at + reclen], name_start, at + reclen, 0u8)
+            let name: [u8] = buf[name_start..std.num.min(name_end, at + reclen)]
+            if !(name.len == 1u64 && name[0] == '.') && !(name.len == 2u64 && name[0] == '.' && name[1] == '.') {
+                out.push(GitDirEntry { name: std.bytes.Bytes.from_vec(name.to_vec()) })
+            }
+            at += reclen
+        }
+    }
+    out
+}
+
+priv fn pack_dir_path(git_dir: std.bytes.Bytes) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(git_dir.len() + 14u64)
+    out.push_bytes(git_dir.view_of())
+    out.push_byte('/')
+    out.push_str("objects/pack")
+    out
+}
+
+priv fn load_git_object_store(git_dir: std.bytes.Bytes) -> GitObjectStore needs { std.sys.Fs, std.os.Libc } {
+    let pack_idxs: Vec<Vec<u8>> = []
+    let pack_paths: Vec<std.bytes.Bytes> = []
+    let dir = pack_dir_path(git_dir)
+    let entries = list_git_dir(dir.view_of())
+    for entry in entries {
+        let name = entry.name.view_of()
+        if !bytes_ends_with(name, b".idx") { continue }
+        let idx_path = std.bytes.Bytes.with_capacity(dir.len() + 1u64 + name.len)
+        idx_path.push_bytes(dir.view_of())
+        idx_path.push_byte('/')
+        idx_path.push_bytes(name)
+        let idx_data = std.sys.Fs.read_os(std.path.OsPath.from_bytes(idx_path.view_of())) catch { std.sys.IoError { .. } => continue }
+        let stem: str = std.text.from_utf8_lossy(name[0..name.len - 4u64])
+        let pack_path = std.bytes.Bytes.with_capacity(dir.len() + 1u64 + stem.len + 5u64)
+        pack_path.push_bytes(dir.view_of())
+        pack_path.push_byte('/')
+        pack_path.push_str(stem)
+        pack_path.push_str(".pack")
+        pack_idxs.push(idx_data)
+        pack_paths.push(pack_path)
+    }
+    GitObjectStore {
+        git_dir: git_dir.clone(),
+        pack_idxs,
+        pack_paths,
+        pack_data: Map.new(),
+        cache: Map.new(),
+    }
+}
+
+priv fn pack_data_for(mut store: GitObjectStore, pi: u64) -> Vec<u8> needs { std.sys.Fs } {
+    if store.pack_data.get_cloned(pi) is .Some(data) { return data }
+    let raw = std.sys.Fs.read_os(std.path.OsPath.from_bytes(store.pack_paths[pi].view_of())) catch { std.sys.IoError { .. } => return [] }
+    store.pack_data.insert(pi, raw.clone())
+    raw
+}
+
+priv fn find_pack_offset(idx: [u8], sha: [u8; 20]) -> Option<u64> {
+    if idx.len < 8 || !std.bytes.eq(idx[0..4], b"\xfftOc") { return .None }
+    if be_u32_git(idx, 4u64) != 2u32 { return .None }
+    let fanout: u64 = 8u64
+    let first: u64 = sha[0].to_u64()
+    let lo_count: u32 = be_u32_git(idx, fanout + if first == 0u64 { 0u64 } else { (first - 1u64) * 4u64 })
+    let hi_count: u32 = be_u32_git(idx, fanout + first * 4u64)
+    if hi_count < lo_count { return .None }
+    let names_at: u64 = fanout + 1024u64
+    let mut_lo: u32 = lo_count
+    let mut_hi: u32 = hi_count
+    while mut_lo < mut_hi {
+        let mid: u32 = mut_lo + (mut_hi - mut_lo) / 2u32
+        let at: u64 = names_at + mid.to_u64() * 20u64
+        if at + 20u64 > idx.len { return .None }
+        let mut_cmp: i32 = 0
+        for j in 0..20u64 {
+            if idx[at + j] < sha[j] { mut_cmp = -1; break }
+            if idx[at + j] > sha[j] { mut_cmp = 1; break }
+        }
+        if mut_cmp == 0 {
+            let count: u64 = be_u32_git(idx, fanout + 255u64 * 4u64).to_u64()
+            let offsets_at: u64 = names_at + count * 24u64
+            let off_at: u64 = offsets_at + mid.to_u64() * 4u64
+            if off_at + 4u64 > idx.len { return .None }
+            let off: u32 = be_u32_git(idx, off_at)
+            if (off & 0x80000000u32) == 0u32 { return .Some(off.to_u64()) }
+            let large_idx: u64 = (off & 0x7fffffffu32).to_u64()
+            let large_at: u64 = offsets_at + count * 4u64 + large_idx * 8u64
+            if large_at + 8u64 > idx.len { return .None }
+            let high: u64 = be_u32_git(idx, large_at).to_u64()
+            let low: u64 = be_u32_git(idx, large_at + 4u64).to_u64()
+            return .Some((high << 32u32) | low)
+        }
+        if mut_cmp < 0 { mut_lo = mid + 1u32 } else { mut_hi = mid }
+    }
+    .None
+}
+
+priv fn pack_varint(data: [u8], start: u64) -> (u64, u64) {
+    let at: u64 = start
+    let value: u64 = 0u64
+    let shift: u64 = 0u64
+    while at < data.len {
+        let b: u8 = data[at]
+        at += 1u64
+        value = value | ((b & 0x7fu8).to_u64() << shift)
+        if (b & 0x80u8) == 0u8 { break }
+        shift += 7u64
+        if shift >= 64u64 { break }
+    }
+    (value, at)
+}
+
+priv fn git_delta_apply(base: [u8], delta: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let (base_size, start_at) = pack_varint(delta, 0u64)
+    if base_size != base.len { return out }
+    let (result_size, after) = pack_varint(delta, start_at)
+    let at: u64 = after
+    if result_size > 268_435_456u64 { return out }
+    while at < delta.len {
+        let op: u8 = delta[at]
+        at += 1u64
+        if (op & 0x80u8) != 0u8 {
+            let copy_off: u64 = 0u64
+            let copy_size: u64 = 0u64
+            let mut_off: u64 = 0u64
+            if (op & 1u8) != 0u8 && at < delta.len { mut_off = mut_off | delta[at].to_u64(); at += 1u64 }
+            if (op & 2u8) != 0u8 && at < delta.len { mut_off = mut_off | (delta[at].to_u64() << 8u64); at += 1u64 }
+            if (op & 4u8) != 0u8 && at < delta.len { mut_off = mut_off | (delta[at].to_u64() << 16u64); at += 1u64 }
+            if (op & 8u8) != 0u8 && at < delta.len { mut_off = mut_off | (delta[at].to_u64() << 24u64); at += 1u64 }
+            if (op & 16u8) != 0u8 && at < delta.len { copy_size = copy_size | delta[at].to_u64(); at += 1u64 }
+            if (op & 32u8) != 0u8 && at < delta.len { copy_size = copy_size | (delta[at].to_u64() << 8u64); at += 1u64 }
+            if (op & 64u8) != 0u8 && at < delta.len { copy_size = copy_size | (delta[at].to_u64() << 16u64); at += 1u64 }
+            copy_off = mut_off
+            if copy_size == 0u64 { copy_size = 0x10000u64 }
+            if copy_off + copy_size > base.len { return out }
+            for j in copy_off..copy_off + copy_size { out.push(base[j]) }
+        } else if op != 0u8 {
+            if at + op.to_u64() > delta.len { return out }
+            for j in at..at + op.to_u64() { out.push(delta[j]) }
+            at += op.to_u64()
+        }
+    }
+    out
+}
+
+priv fn read_pack_object(mut store: GitObjectStore, pi: u64, offset: u64) -> Option<GitObject> needs { std.sys.Fs } {
+    let pack = pack_data_for(mut store, pi)
+    if offset + 2u64 > pack.len() { return .None }
+    let at: u64 = offset
+    let b0: u8 = pack[at]
+    let kind_num: u8 = (b0 >> 4u8) & 7u8
+    let size: u64 = (b0 & 15u8).to_u64()
+    at += 1u64
+    let shift: u64 = 4u64
+    let byte: u8 = b0
+    while (byte & 0x80u8) != 0u8 && at < pack.len() {
+        let nb: u8 = pack[at]
+        at += 1u64
+        size = size | ((nb & 0x7fu8).to_u64() << shift)
+        shift += 7u64
+        if (nb & 0x80u8) == 0u8 { break }
+    }
+    let base_sha: [u8; 20] = [0u8; 20]
+    let base_offset: u64 = 0u64
+    if kind_num == 6u8 {
+        if at >= pack.len() { return .None }
+        let c0: u8 = pack[at]
+        at += 1u64
+        let mut_off: u64 = (c0 & 0x7fu8).to_u64()
+        let cc: u8 = c0
+        while (cc & 0x80u8) != 0u8 && at < pack.len() {
+            let c: u8 = pack[at]
+            at += 1u64
+            mut_off = ((mut_off + 1u64) << 7u64) | (c & 0x7fu8).to_u64()
+            if (c & 0x80u8) == 0u8 { break }
+        }
+        if mut_off > offset { return .None }
+        base_offset = offset - mut_off
+    } else if kind_num == 7u8 {
+        if at + 20u64 > pack.len() { return .None }
+        for j in 0..20u64 { base_sha[j] = pack[at + j] }
+        at += 20u64
+    }
+    if at + 2u64 > pack.len() { return .None }
+    let raw = try {
+        std.compress.deflate.inflate_consumed(pack[at + 2u64..pack.len()], std.compress.deflate.Options.default(), 32768u64)?.bytes
+    } catch {
+        e => return .None,
+    }
+    let _ = size
+    if kind_num == 6u8 || kind_num == 7u8 {
+        let base = if kind_num == 6u8 {
+            read_pack_object(mut store, pi, base_offset)
+        } else {
+            read_git_object(mut store, base_sha)
+        }
+        let .Some(parent) = base else { return .None }
+        let merged = git_delta_apply(parent.data.view_of(), raw.view_of())
+        return .Some(GitObject { kind: parent.kind, data: merged })
+    }
+    let kind: u8 = if kind_num == 1u8 { 1u8 } else if kind_num == 2u8 { 2u8 } else if kind_num == 3u8 { 3u8 } else if kind_num == 4u8 { 4u8 } else { 0u8 }
+    .Some(GitObject { kind, data: raw })
+}
+
+priv fn read_git_object(mut store: GitObjectStore, sha: [u8; 20]) -> Option<GitObject> needs { std.sys.Fs } {
+    let key = sha_key(sha)
+    if store.cache.get_cloned(key.clone()) is .Some(found) { return .Some(found) }
+    let hex = hex20(sha)
+    let dir = std.bytes.Bytes.from_vec(std.bytes.of_str(hex[0..2]))
+    let rest = std.bytes.Bytes.from_vec(std.bytes.of_str(hex[2..40]))
+    let mut_path = std.bytes.Bytes.with_capacity(store.git_dir.len() + 14u64)
+    mut_path.push_bytes(store.git_dir.view_of())
+    mut_path.push_str("/objects/")
+    mut_path.push_bytes(dir.view_of())
+    mut_path.push_byte('/')
+    mut_path.push_bytes(rest.view_of())
+    let compressed = std.sys.Fs.read_os(std.path.OsPath.from_bytes(mut_path.view_of())) catch { std.sys.IoError { .. } => return read_packed_object(mut store, sha) }
+    let inflated = try {
+        std.compress.deflate.inflate_zlib(compressed.view_of(), std.compress.deflate.Options.default())?
+    } catch {
+        e => return read_packed_object(mut store, sha),
+    }
+    let raw = inflated
+    let nul = std.bytes.find_byte(raw.view_of(), 0u64, raw.len(), 0u8)
+    if nul >= raw.len() { return .None }
+    let header = raw.view_of()[0..nul]
+    let kind: u8 = if bytes_starts_with(header, b"commit ") { 1u8 }
+        else if bytes_starts_with(header, b"tree ") { 2u8 }
+        else if bytes_starts_with(header, b"blob ") { 3u8 }
+        else if bytes_starts_with(header, b"tag ") { 4u8 }
+        else { 0u8 }
+    if kind == 0u8 { return .None }
+    let obj = GitObject { kind, data: raw.view_of()[nul + 1u64..raw.len()].to_vec() }
+    store.cache.insert(key, obj.clone())
+    .Some(obj)
+}
+
+priv fn read_packed_object(mut store: GitObjectStore, sha: [u8; 20]) -> Option<GitObject> needs { std.sys.Fs } {
+    for pi in 0..store.pack_idxs.len() {
+        let maybe_off = find_pack_offset(store.pack_idxs[pi].view_of(), sha)
+        if maybe_off is .Some(off) {
+            let obj = read_pack_object(mut store, pi, off)
+            if obj is .Some(value) {
+                store.cache.insert(sha_key(sha), value.clone())
+            }
+            return obj
+        }
+    }
+    .None
+}
+
+priv fn resolve_head_commit(mut store: GitObjectStore) -> Option<[u8; 20]> needs { std.sys.Fs } {
+    let head_path = join_git_path(store.git_dir.view_of(), b"HEAD")
+    let head = std.sys.Fs.read_os(std.path.OsPath.from_bytes(head_path.view_of())) catch { std.sys.IoError { .. } => return .None }
+    let line = head.view_of()
+    let mut_trim: u64 = line.len
+    while mut_trim > 0u64 && (line[mut_trim - 1u64] == '\n' || line[mut_trim - 1u64] == '\r') { mut_trim -= 1u64 }
+    let trimmed: [u8] = line[0..mut_trim]
+    if bytes_starts_with(trimmed, b"ref: ") {
+        let ref_name: [u8] = trimmed[5..trimmed.len]
+        let ref_path = std.bytes.Bytes.with_capacity(store.git_dir.len() + 1u64 + ref_name.len)
+        ref_path.push_bytes(store.git_dir.view_of())
+        ref_path.push_byte('/')
+        ref_path.push_bytes(ref_name)
+        let ref_text = std.sys.Fs.read_os(std.path.OsPath.from_bytes(ref_path.view_of())) catch { std.sys.IoError { .. } => return .None }
+        let parsed = parse_hex_sha(ref_text.view_of()[0..std.num.min(ref_text.len(), 40u64)])
+        let .Some(sha) = parsed else { return .None }
+        return .Some(sha)
+    }
+    parse_hex_sha(trimmed)
+}
+
+priv fn resolve_head_tree(mut store: GitObjectStore) -> Option<[u8; 20]> needs { std.sys.Fs } {
+    let head_path = join_git_path(store.git_dir.view_of(), b"HEAD")
+    let head = std.sys.Fs.read_os(std.path.OsPath.from_bytes(head_path.view_of())) catch { std.sys.IoError { .. } => return .None }
+    let line = head.view_of()
+    let mut_trim: u64 = line.len
+    while mut_trim > 0u64 && (line[mut_trim - 1u64] == '\n' || line[mut_trim - 1u64] == '\r') { mut_trim -= 1u64 }
+    let trimmed: [u8] = line[0..mut_trim]
+    let commit_sha: [u8; 20] = [0u8; 20]
+    if bytes_starts_with(trimmed, b"ref: ") {
+        let ref_name: [u8] = trimmed[5..trimmed.len]
+        let ref_path = std.bytes.Bytes.with_capacity(store.git_dir.len() + 1u64 + ref_name.len)
+        ref_path.push_bytes(store.git_dir.view_of())
+        ref_path.push_byte('/')
+        ref_path.push_bytes(ref_name)
+        let maybe_ref = std.sys.Fs.read_os(std.path.OsPath.from_bytes(ref_path.view_of())) catch { std.sys.IoError { .. } => Vec.new() }
+        let mut_found: bool = false
+        if maybe_ref.len() >= 40u64 {
+            let parsed = parse_hex_sha(maybe_ref.view_of()[0..40u64])
+            if parsed is .Some(sha) {
+                commit_sha = sha
+                mut_found = true
+            }
+        }
+        if !mut_found {
+            let packed = join_git_path(store.git_dir.view_of(), b"packed-refs")
+            let packed_data = std.sys.Fs.read_os(std.path.OsPath.from_bytes(packed.view_of())) catch { std.sys.IoError { .. } => return .None }
+            let lines = packed_data.view_of()
+            let at = 0u64
+            while at < lines.len {
+                let end = std.bytes.find_byte(lines, at, lines.len, '\n')
+                if end > at + 40u64 {
+                    let maybe = parse_hex_sha(lines[at..at + 40u64])
+                    if maybe is .Some(sha) {
+                        if std.bytes.eq(lines[at + 41u64..end], ref_name) {
+                            commit_sha = sha
+                            mut_found = true
+                            break
+                        }
+                    }
+                }
+                if end >= lines.len { break }
+                at = end + 1u64
+            }
+        }
+        if !mut_found { return .None }
+    } else {
+        let parsed = parse_hex_sha(trimmed)
+        let .Some(sha) = parsed else { return .None }
+        commit_sha = sha
+    }
+    resolve_head_tree_commit(mut store, commit_sha)
+}
+
+priv fn resolve_head_tree_commit(mut store: GitObjectStore, commit_sha: [u8; 20]) -> Option<[u8; 20]> needs { std.sys.Fs } {
+    let commit = read_git_object(mut store, commit_sha)
+    let .Some(obj) = commit else { return .None }
+    if obj.kind != 1u8 { return .None }
+    let data = obj.data.view_of()
+    if !bytes_starts_with(data, b"tree ") || data.len < 45u64 { return .None }
+    parse_hex_sha(data[5..45u64])
+}
+
+priv fn build_head_tree(mut store: GitObjectStore, tree_sha: [u8; 20], prefix: std.bytes.Bytes, mut out: Map<Vec<u8>, GitTreeEntry>) needs { std.sys.Fs } {
+    let tree = read_git_object(mut store, tree_sha)
+    let .Some(obj) = tree else { return }
+    if obj.kind != 2u8 { return }
+    let data = obj.data.view_of()
+    let at: u64 = 0u64
+    while at < data.len {
+        let space = std.bytes.find_byte(data, at, data.len, ' ')
+        if space >= data.len { return }
+        let mut_mode: u32 = 0u32
+        for i in at..space {
+            let b: u8 = data[i]
+            if b < '0' || b > '7' { return }
+            mut_mode = (mut_mode << 3u32) | (b - '0').to_u32()
+        }
+        let nul = std.bytes.find_byte(data, space + 1u64, data.len, 0u8)
+        if nul >= data.len || nul + 21u64 > data.len { return }
+        let name: [u8] = data[space + 1u64..nul]
+        let entry_sha: [u8; 20] = [0u8; 20]
+        for j in 0..20u64 { entry_sha[j] = data[nul + 1u64 + j] }
+        let full = if prefix.len() == 0u64 {
+            std.bytes.Bytes.from_vec(name.to_vec())
+        } else {
+            let joined = std.bytes.Bytes.with_capacity(prefix.len() + 1u64 + name.len)
+            joined.push_bytes(prefix.view_of())
+            joined.push_byte('/')
+            joined.push_bytes(name)
+            joined
+        }
+        if (mut_mode & 0o170000u32) == 0o040000u32 {
+            build_head_tree(mut store, entry_sha, full, mut out)
+        } else {
+            out.insert(full.into_vec(), GitTreeEntry { mode: mut_mode, sha: entry_sha })
+        }
+        at = nul + 21u64
+    }
+}
+
+priv fn git_head_tree(git_dir: std.bytes.Bytes) -> Map<Vec<u8>, GitTreeEntry> needs { std.sys.Fs, std.os.Libc } {
+    let mut_store = load_git_object_store(git_dir)
+    let out: Map<Vec<u8>, GitTreeEntry> = Map.new()
+    let maybe_tree = resolve_head_tree(mut mut_store)
+    if maybe_tree is .Some(tree_sha) {
+        let empty = std.bytes.Bytes.new()
+        build_head_tree(mut mut_store, tree_sha, empty, mut out)
+    }
+    out
+}
