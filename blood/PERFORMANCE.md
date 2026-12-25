@@ -245,3 +245,45 @@ RSS is the maximum resident set of a separate, uninstrumented process in KiB.
 Heap figures cover malloc, calloc and realloc observed by memusage. They exclude
 direct mappings and cannot count suballocations inside arenas. The harness
 requires identical output from both runs. No profiler ships with fpt.
+
+## Blood 0.0.23 PR reports
+
+The pull request workflow builds the merge commit and its first parent with
+the same compiler and release flags. The job summary flags median ratios above
+1.25 and the `fpt-performance` artifact retains raw samples for 14 days. Timing
+flags are advisory on shared runners. Failed correctness checks fail the job.
+For a local report, build both versions and run from the repository root with
+Python 3.11+, ripgrep, GNU time, glibc memusage and a populated /usr/include.
+
+```sh
+python3 bench/report.py --base /tmp/fpt-base --blood blood/fpt --rounds 7 --out comparison.json
+```
+
+Use `--fail-on-regression --max-ratio 1.25` for a strict local gate. Header
+scans alternate the builds within each workload. Listing, PTY, mutation and
+memory workloads run in separate temporary trees for each binary. Heap and
+RSS numbers are individual observations. Compare repeated runs before drawing
+conclusions about small changes.
+
+[Seven-round comparison](../bench/results/comparison-23.json) on Linux aarch64
+with Blood 0.0.23, comparing the original ad1aa73 sources against the engine
+at 4085934. Both are release builds. Values below are medians in milliseconds.
+
+| Workload | Before | After |
+|---|---:|---:|
+| 100K picker launch | 8.21 | 6.70 |
+| 100K first query | 4.61 | 1.32 |
+| 100K broad query | 41.20 | 7.79 |
+| 10K repeated grep | 16.99 | 11.81 |
+| 10K same-size edit | 63.75 | 32.56 |
+| 10K addition | 53.16 | 45.35 |
+| 10K deletion | 49.54 | 51.61 |
+| Unindexed main | 47.87 | 47.59 |
+| Unindexed absent literal | 44.46 | 43.46 |
+
+[Five-round scale run](../bench/results/scale-23.json) on the updated engine
+used the same hard-link layout described above. At one million paths launch
+took 56.59 ms and the first query `z` took 4.37 ms. The query finds three
+paths. Replacing `zzz` with `module` in a single input batch matches 997,997
+paths and took 71.99 ms. The latter includes scoring candidates and selecting
+the visible top 512. These timings cover different query selectivities.

@@ -5,10 +5,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
       - name: Install build and test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y ripgrep clang
+          sudo apt-get install -y ripgrep clang libc-devtools time
       - name: Install Blood 0.0.23
         run: |
           curl --retry 3 --retry-max-time 45 -fsSLO https://github.com/anomalyco/blood/raw/v0.0.23/tools/install/install.sh
@@ -16,3 +19,16 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - name: Run Blood checks, tests, build, and differential suites
         run: ./blood/ci.sh
+      - name: Compare the PR merge with its base on this runner
+        if: github.event_name == 'pull_request'
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/fpt-base" HEAD^1
+          (cd "$RUNNER_TEMP/fpt-base/blood" && blood build --release --opt 3 --lto thin -o fpt)
+          python3 bench/report.py --base "$RUNNER_TEMP/fpt-base/blood/fpt" \
+            --blood blood/fpt --out "$RUNNER_TEMP/comparison.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request'
+        with:
+          name: fpt-performance
+          path: ${{ runner.temp }}/comparison.json
+          retention-days: 14

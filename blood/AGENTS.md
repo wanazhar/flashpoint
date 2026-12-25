@@ -47,11 +47,11 @@ For release measurements, see `PERFORMANCE.md` for the edit workload and
 | `grep_json.blood` | JSON records and summary statistics |
 | `filter_cache.blood` / `grep_cache.blood` | Warm result caches and eviction |
 | `path_index.blood` / `path_refresh.blood` | Persistent mmap path index and shallow refresh |
-| `content_index.blood` / `content_refresh.blood` | Trigram Bloom index and incremental publication |
+| `content_index.blood` / `content_refresh.blood` / `content_delta.blood` | Trigram Bloom index and incremental publication |
 | `daemon.blood` | Unix socket server/client and refresh polling |
 | `git_status.blood` | Native git index/worktree annotations |
 | `picker.blood`, `grid_picker.blood`, `interactive.blood`, `terminal.blood` | Interactive picker |
-| `preview.blood`, `preview_worker.blood`, `rank_worker.blood` | Async previews/ranking |
+| `preview.blood`, `preview_worker.blood`, `rank_worker.blood`, `picker_rank.blood` | Async previews/ranking |
 | `frecency.blood`, `completions.blood`, `globs.blood` | Supporting features |
 | `*_tests.blood` | Tests |
 
