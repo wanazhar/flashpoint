@@ -1,0 +1,68 @@
+/// Keep one extra hit so a truncated query never becomes a refinement source.
+namespace fpt
+
+priv const RANK_LIMIT: u64 = PICKER_HIT_CAP + 1u64
+
+priv fn hit_order(paths: Paths, a: Ranked, b: Ranked) -> Ordering {
+    if a.score != b.score { return b.score.cmp(a.score) }
+    if !paths.index_tie_break() {
+        let order = std.bytes.cmp(paths.get(a.index), paths.get(b.index))
+        if !(order is Ordering.Equal) { return order }
+    }
+    a.index.cmp(b.index)
+}
+
+// Worst hit at the root. Most candidates require only one comparison.
+priv fn offer_hit(paths: Paths, mut heap: Vec<Ranked>, hit: Ranked) {
+    if heap.len() < RANK_LIMIT {
+        let at = heap.len()
+        heap.push(hit)
+        while at > 0 {
+            let parent = (at - 1) / 2
+            if !(hit_order(paths, heap[parent], hit) is Ordering.Less) { break }
+            heap[at] = heap[parent]
+            at = parent
+        }
+        heap[at] = hit
+        return
+    }
+    if !(hit_order(paths, hit, heap[0]) is Ordering.Less) { return }
+    let at: u64 = 0
+    while 2 * at + 1 < heap.len() {
+        let child = 2 * at + 1
+        if child + 1 < heap.len() && hit_order(paths, heap[child], heap[child + 1]) is Ordering.Less {
+            child += 1
+        }
+        if !(hit_order(paths, hit, heap[child]) is Ordering.Less) { break }
+        heap[at] = heap[child]
+        at = child
+    }
+    heap[at] = hit
+}
+
+priv fn rank_range(paths: Paths, query: CandidateQuery, boosts: [u64], start: u64, end: u64) -> Vec<Ranked> {
+    let heap: Vec<Ranked> = Vec.with_capacity(std.num.min(RANK_LIMIT, end - start))
+    for i in start..end {
+        if score_candidate_query(query, paths.get(i)) is .Some(score) {
+            let boost: i64 = if i < boosts.len { boosts[i].to_i64() } else { 0 }
+            offer_hit(paths, mut heap, Ranked { index: i, score: score + boost })
+        }
+    }
+    heap
+}
+
+priv fn picker_top(paths: Paths, query: str, boosts: [u64]) -> Vec<Ranked> {
+    if query.len == 0 {
+        let boosted: bool = for b in boosts { if b != 0 { break true } } else { false }
+        if !boosted {
+            let first: Vec<Ranked> = []
+            for i in 0..std.num.min(paths.len(), RANK_LIMIT) {
+                first.push(Ranked { index: i, score: 0 })
+            }
+            return first
+        }
+    }
+    let heap = rank_range(paths, compile_candidate_query(query), boosts, 0u64, paths.len())
+    heap.sort_unstable_by(|a: Ranked, b: Ranked| -> Ordering { hit_order(paths, a, b) })
+    heap
+}
