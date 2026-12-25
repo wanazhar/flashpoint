@@ -9,6 +9,44 @@ test "content bloom prunes absent trigrams and keeps present ones" {
     assert content_bloom_may_contain(bloom, content_pattern_bloom("ab"))
 }
 
+test "content delta falls back when a record changes bloom tier" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("fpt-content-tier")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root_str: str = tmp.path()
+        let file: str = std.path.join(root_str, "a.txt")
+        std.sys.Fs.write(file, b"needle\n")?
+        let root = std.bytes.Bytes.from_vec(std.bytes.of_str(root_str))
+        assert build_content_index(root) == 1u64
+        let .Some(old) = read_content_snapshot(root) else { assert false; return }
+        let grown = std.bytes.Bytes.with_capacity(220u64)
+        while grown.len() < 200u64 { grown.push_str("needle padding\n") }
+        std.sys.Fs.write_atomic(file, grown.view_of())?
+        let st = std.sys.Fs.stat_os(std.path.OsPath.from_str(file))?
+        let record = std.bytes.Bytes.with_capacity(1064u64 + file.len)
+        append_content_record(mut record, std.bytes.of_str(file), st, grown.view_of())
+        let results: Vec<Vec<GrepFileResult>> = [[GrepFileResult {
+            record,
+            hit: true,
+            searched: true,
+            searched_bytes: grown.len(),
+            out: std.bytes.Bytes.new(),
+            matched_lines: 0u64,
+            matches: 0u64,
+            bytes_printed: 0u64,
+        }]]
+        let files: Vec<std.bytes.Bytes> = [std.bytes.Bytes.from_vec(std.bytes.of_str(file))]
+        publish_content_changes(root, files.view_of(), old, results.view_of(), 1u64)
+        let base = content_index_path(root)
+        assert !(std.sys.Fs.exists("$base.delta") ?? true)
+        let .Some(updated) = read_content_snapshot(root) else { assert false; return }
+        assert updated.entries_len() == 1u64
+        let file_bytes = std.bytes.of_str(file)
+        let .Some(ei) = updated.find_index(file_bytes.view_of()) else { assert false; return }
+        assert updated.entry_may_contain_literal(ei, "padding")
+    }
+}
+
 test "content index builds validates and finds entries" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("fpt-content")?
