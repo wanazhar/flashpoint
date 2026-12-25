@@ -40,6 +40,8 @@ test "parse filter search and conflicting modes" {
     assert bad_posix.is_err()
     let typed = parse_args_bytes(words(["--list", "-t", "directory"]).view_of())?
     assert typed.walk.file_type is .Some(.Directory)
+    let local = parse_args_bytes(words(["--index-local", "--info"]).view_of())?
+    assert local.index_local
     let bad_type = try parse_args_bytes(words(["--list", "-t", "wat"]).view_of())
     assert bad_type.is_err()
     let bare_negation = parse_args_bytes(words(["--list", "-g", "!"]).view_of())?

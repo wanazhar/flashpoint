@@ -36,7 +36,7 @@ Also implemented:
 - `-H`/`--hidden`, `-I`/`--no-ignore`, `-d`/`--max-depth`, `-t`/`--type` (`file`, `dir`, `symlink`, `executable`, `empty`), `-L`/`--follow` (loop-safe symlink following), `-e`/`--extension`, `-E`/`--exclude`, `-g`/`--glob`, `--iglob`/`--glob-case-insensitive`, `--and-glob`, and `--no-glob`.
 - Time-budgeted fuzzy content search (`--fuzzy-grep`) with raw `path:line:text` output, binary skipping, and index-backed file candidates.
 - Resident Unix-socket daemon (`--serve`) serving ranked paths from a shared in-memory index, with stale-index refresh and automatic client fallback.
-- Persistent path index with `--index`/`--refresh`, `--forget`, `--info`, and `--no-index`; automatically used by default-config search and the interactive picker when fresh.
+- Persistent path index with `--index`/`--refresh`, `--forget`, `--info`, `--no-index`, and `--index-local` (`FPT_INDEX_LOCAL`); automatically used by default-config search and the interactive picker when fresh.
 - `-0`/`--null`, `--json-lines`, `--no-cache`, `--help`, and `--version`.
 - Git status annotations from one raw-byte `git status --porcelain=v1 -z` subprocess per search (`M`, `S`, `MS`, `D`, `R`, `C`, `?`, `I`, `U`, `T`).
 - Interactive query editing, navigation, ranked results, stable multi-select IDs, help, bounded file previews, and raw-byte accept/cancel output.

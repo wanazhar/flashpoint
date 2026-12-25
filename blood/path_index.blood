@@ -12,6 +12,19 @@ pub struct IndexInfo {
     pub fresh: bool,
 }
 
+/// Index storage for a command: `<root>/.ff` for `--index-local` or
+/// `FPT_INDEX_LOCAL`, otherwise the XDG cache.
+pub fn index_cache_for(opts: Options) -> str needs { std.sys.Env } {
+    let env_local: bool = match std.sys.Env.var("FPT_INDEX_LOCAL") {
+        .Some(v) => v != "0",
+        .None => false,
+    }
+    if opts.index_local || env_local {
+        return std.path.join(std.text.from_utf8_lossy(opts.root.view_of()), ".ff")
+    }
+    index_cache_base()
+}
+
 /// Default cache base: `$XDG_CACHE_HOME/fpt/path-index-v1` or `~/.cache/fpt/path-index-v1`.
 pub fn index_cache_base() -> str needs { std.sys.Env } {
     let base: str = match std.sys.Env.var("XDG_CACHE_HOME") {
@@ -67,8 +80,13 @@ pub fn index_path(root: std.bytes.Bytes, prefixed: bool, cache_base: str) -> str
 pub fn build_index(root: std.bytes.Bytes, prefixed: bool, cache_base: str) -> Paths
     needs { std.sys.Fs, std.os.Libc, walk.DarwinBulkSys }
 {
+    if cache_base.len == 0 { return collect(root, WalkConfig.new(), prefixed) }
+    // Create an index-local `.ff` before stamping the root, so creating the directory
+    // does not immediately invalidate the index built inside it.
+    let cache_ok: bool = try { std.sys.Fs.make_dir_all(cache_base)?; true }
+        catch { std.sys.IoError { .. } => false }
     let paths = collect(root, WalkConfig.new(), prefixed)
-    if cache_base.len == 0 { return paths }
+    if !cache_ok { return paths }
     let cache_path: str = index_path(root, prefixed, cache_base)
     if cache_path.len == 0 { return paths }
     let root_st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(root.view_of())) catch {
@@ -111,7 +129,6 @@ pub fn build_index(root: std.bytes.Bytes, prefixed: bool, cache_base: str) -> Pa
         payload.push_u64_le(p.len)
         payload.push_bytes(p)
     }
-    std.sys.Fs.make_dir_all(cache_base) ?? return paths
     std.sys.Fs.write_atomic(cache_path, payload.view_of()) ?? return paths
     paths
 }

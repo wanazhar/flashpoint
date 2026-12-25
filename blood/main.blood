@@ -36,6 +36,7 @@ pub struct Options {
     json_lines: bool = false,
     no_cache: bool = false,
     no_index: bool = false,
+    index_local: bool = false,
     git_status: bool = false,
 }
 
@@ -62,6 +63,7 @@ priv struct Cli {
     @cli.Command(short: "0", alias: "null-data", help: "terminate output paths with NUL") null: bool,
     @cli.Command(help: "emit path results as JSON lines") json_lines: bool,
     @cli.Command(help: "disable result and path caches") no_cache: bool,
+    @cli.Command(help: "store indexes in <root>/.ff instead of the XDG cache") index_local: bool,
     @cli.Command(alias: "refresh", help: "build or refresh the path index for ROOT (default: .)") index: bool,
     @cli.Command(help: "delete the path index for ROOT (default: .)") forget: bool,
     @cli.Command(alias: "index-stats", help: "show path index freshness and size for ROOT") info: bool,
@@ -127,6 +129,7 @@ pub fn parse_args_bytes(raw_args: [std.bytes.Bytes]) -> Options fails { Fault } 
     o.json_lines = c.json_lines
     o.no_cache = c.no_cache
     o.no_index = c.no_index
+    o.index_local = c.index_local
     o.git_status = c.git_status
     o.walk.hidden = c.hidden
     o.walk.no_ignore = c.no_ignore
@@ -289,7 +292,7 @@ priv fn search_paths(opts: Options, query: str, mut out: std.bytes.Bytes) -> u8
         }
     }
     let paths: Paths = if can_use_path_cache(opts) {
-        match load_index(opts.root, false, index_cache_base()) {
+        match load_index(opts.root, false, index_cache_for(opts)) {
             .Some(indexed) => indexed,
             .None => collect(opts.root, opts.walk, false),
         }
@@ -332,16 +335,16 @@ priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
             0
         },
         RunMode.Index => {
-            let _ = build_index(opts.root, false, index_cache_base())
+            let _ = build_index(opts.root, false, index_cache_for(opts))
             0
         },
         RunMode.Forget => {
-            let _ = forget_index(opts.root, false, index_cache_base())
+            let _ = forget_index(opts.root, false, index_cache_for(opts))
             0
         },
-        RunMode.Serve => return daemon_start(opts.root, daemon_cache_base()),
+        RunMode.Serve => return daemon_start(opts.root, daemon_cache_base(), index_cache_for(opts)),
         RunMode.Stats => {
-            if index_info(opts.root, false, index_cache_base()) is .Some(info) {
+            if index_info(opts.root, false, index_cache_for(opts)) is .Some(info) {
                 out.push_str(if info.fresh { "fresh" } else { "stale" })
                 out.push_str(" paths=${info.paths} bytes=${info.bytes}\n")
             } else {
@@ -359,7 +362,7 @@ priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
                 }
             }
             let paths: Paths = if can_use_path_cache(opts) {
-                match load_index(opts.root, false, index_cache_base()) {
+                match load_index(opts.root, false, index_cache_for(opts)) {
                     .Some(indexed) => indexed,
                     .None => collect(opts.root, opts.walk, false),
                 }

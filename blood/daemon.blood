@@ -121,7 +121,7 @@ priv fn remove_stale_socket(sock: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.remove(sock)?; true } catch { std.sys.IoError { .. } => false }
 }
 
-pub fn daemon_start(root: std.bytes.Bytes, cache_base: str) -> u8
+pub fn daemon_start(root: std.bytes.Bytes, cache_base: str, index_base: str) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc, walk.DarwinBulkSys }
 {
     if cache_base.len == 0 { return 2 }
@@ -146,7 +146,6 @@ pub fn daemon_start(root: std.bytes.Bytes, cache_base: str) -> u8
     let _ = remove_stale_socket(sock)
     let listener = std.os.unix_listen_with_mode(sock, 64i32, 0o600u32) catch { std.os.Errno { .. } => return 2 }
     defer std.os.close_quiet(move listener)
-    let index_base: str = index_cache_base()
     while true {
         let accepted: Option<std.os.Fd> = try { Option.Some { value: std.os.unix_accept(listener)? } } catch { std.os.Errno { code } => {
             if code == std.os.EINTR { continue }

@@ -49,7 +49,7 @@ pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
     }
 {
     let paths: Paths = if can_use_path_cache(opts) {
-        match load_index(opts.root, false, index_cache_base()) {
+        match load_index(opts.root, false, index_cache_for(opts)) {
             .Some(indexed) => indexed,
             .None => collect(opts.root, opts.walk, false),
         }

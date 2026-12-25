@@ -14,6 +14,20 @@ test "no-cache and no-index bypass path cache eligibility" {
     assert !can_use_path_cache(opts)
 }
 
+test "local index inside root stays fresh across loads" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, walk.DarwinBulkSys } {
+        let tmp = std.r#test.TempDir.with_prefix("fpt-index-local")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root: str = tmp.path()
+        std.sys.Fs.write(std.path.join(root, "a.rs"), b"x")?
+        let cache: str = std.path.join(root, ".ff")
+        let raw: std.bytes.Bytes = index_raw(root)
+        let _ = build_index(raw, false, cache)
+        assert load_index(raw, false, cache) is .Some(_)
+        assert load_index(raw, false, cache) is .Some(_)
+    }
+}
+
 test "path index round trips and caches prefixed and relative separately" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, walk.DarwinBulkSys } {
         let tmp = std.r#test.TempDir.with_prefix("fpt-index")?
