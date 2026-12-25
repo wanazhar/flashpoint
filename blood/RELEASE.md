@@ -1,27 +1,43 @@
-# Release verification
+# Releases
 
-Run `./blood/ci.sh` from the repository root with Blood 0.0.23, Clang,
-Python 3, Git, ripgrep, Bash, Zsh, Fish, GNU coreutils and util-linux
-available. Linux aarch64 is the verified local target.
+## Install the Linux ARM64 package
 
-The suite checks and tests the sources, runs `blood/release.sh` and
-exercises the resulting binary with the integration tests. The release
-script can also run independently. It checks the binary version against
-`package.blood`, packages the host build, verifies the checksum and installs
-the extracted archive into a temporary prefix containing a space. It
-compares the installed binary, manual and three shell completions and
-runs a filter query before moving the artifacts into `blood/dist/`.
-
-To verify and install the Linux aarch64 package locally, run
+Download the archive and matching checksum from the
+[latest release](https://github.com/wanazhar/flashpoint/releases/latest)
+into an empty directory. From that directory run
 
 ```sh
-cd blood/dist
-sha256sum -c fpt-0.1.0-linux-aarch64.sha256
-mkdir -p unpacked
-tar -xzf fpt-0.1.0-linux-aarch64.tar.gz -C unpacked
+sha256sum -c fpt-*-linux-aarch64.sha256
+mkdir unpacked
+tar -xzf fpt-*-linux-aarch64.tar.gz -C unpacked
 PREFIX="$HOME/.local" ./unpacked/install.sh
 "$HOME/.local/bin/fpt" --version
 ```
 
-Publication is separate. Attach the verified archive and checksum together
-when cutting a tagged release.
+## Prepare a release
+
+1. Collect changes under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md).
+2. Insert a `## MAJOR.MINOR.PATCH` heading above those changes. Leave
+   `Unreleased` empty. Use a patch bump for fixes, a minor bump for compatible
+   features and a major bump for incompatible changes. Keep releases newest first.
+3. Run `python3 blood/version.py --sync` at the repository root. Commit the
+   changelog and the generated changes to the Blood manifest and CLI constant.
+   MCP shares the CLI version. Other documentation needs no version edit.
+4. Merge the changes to `master` after CI passes.
+
+## Publish manually
+
+Open [Actions → Release](https://github.com/wanazhar/flashpoint/actions/workflows/release.yml),
+choose **Run workflow** and select `master`. The equivalent CLI command is
+`gh workflow run release.yml --ref master`.
+
+The workflow checks the changelog, runs the test suite on Linux ARM64,
+verifies an installation from the archive and publishes the tarball and
+checksum with the newest changelog entry as release notes. It tags the
+tested commit with a `v` prefix. Existing or older versions are rejected.
+If master advances during the build, review the changes and dispatch again.
+
+Pushes and pull requests run CI without publishing. To verify locally,
+run `./blood/ci.sh` with Blood, Clang, Python, Git, ripgrep, Bash, Zsh,
+Fish, GNU coreutils and util-linux installed. For packaging alone, run
+`./blood/release.sh`. Local artifacts go in `blood/dist/`.

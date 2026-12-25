@@ -37,8 +37,10 @@ workspace remains in the repository as a behavioral and performance reference.
 
 ## Get fpt
 
-There are no published release binaries yet. Build `fpt` from this checkout and
-install the built binary with the repository script.
+Download the Linux ARM64 archive and checksum from the
+[latest release](https://github.com/wanazhar/flashpoint/releases/latest).
+Follow the [verification and installation guide](blood/RELEASE.md) or build
+from source.
 
 ### Build from source
 
