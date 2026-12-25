@@ -1,10 +1,64 @@
 /// Persistent content trigram Bloom index for fast literal pruning.
 namespace fpt
 
-priv const CONTENT_INDEX_MAGIC: str = "FPTCTX04"
+priv const CONTENT_INDEX_MAGIC: str = "FPTCTX07"
 priv const BLOOM_WORDS: u64 = 128
 priv const BLOOM_BYTES: u64 = 1024
 priv const RECORD_OVERHEAD: u64 = 1056
+priv const MIN_RECORD_OVERHEAD: u64 = 104
+priv const MAX_RECORD_OVERHEAD: u64 = 1064
+
+priv fn bloom_words_for_len(len: u64) -> u64 {
+    let mut_w: u64 = 8u64
+    let need_bits: u64 = len * 3u64
+    while mut_w < 128u64 && mut_w * 64u64 < need_bits { mut_w *= 2u64 }
+    mut_w
+}
+
+priv fn bloom_mask_shift(words: u64) -> (u64, u64) {
+    let mask: u64 = words * 64u64 - 1u64
+    let mut_bits: u64 = 6u64
+    let mut_w: u64 = words
+    while mut_w > 1u64 { mut_w /= 2u64; mut_bits += 1u64 }
+    (mask, mut_bits)
+}
+
+pub fn content_record_size_prefix(record: [u8]) -> u64 {
+    let plen: u64 = load_u64(record, 0u64) ?? return 0u64
+    if plen > record.len || 8u64 + plen + 32u64 > record.len { return 0u64 }
+    let words: u64 = load_u64(record, 8u64 + plen + 24u64) ?? return 0u64
+    if words < 8u64 || words > 128u64 || (words & (words - 1u64)) != 0u64 { return 0u64 }
+    8u64 + plen + 24u64 + 8u64 + words * 8u64
+}
+
+pub fn content_record_size(record: [u8]) -> u64 {
+    let plen: u64 = load_u64(record, 0u64) ?? return 0u64
+    if plen > record.len || 8u64 + plen + 32u64 > record.len { return 0u64 }
+    let words: u64 = load_u64(record, 8u64 + plen + 24u64) ?? return 0u64
+    if words < 8u64 || words > 128u64 || (words & (words - 1u64)) != 0u64 { return 0u64 }
+    let size: u64 = content_record_size_prefix(record)
+    if size != record.len { return 0u64 }
+    size
+}
+
+@overflow(wrap)
+pub fn content_bloom_for(data: [u8], words: u64) -> Vec<u64> {
+    let bloom: Vec<u64> = Vec.with_capacity(words)
+    for _ in 0..words { bloom.push(0u64) }
+    if data.len < 3 { return bloom }
+    let (mask, shift) = bloom_mask_shift(words)
+    for i in 0..(data.len - 2) {
+        let x: u64 = 14695981039346656037u64
+        x = (x ^ lower_ascii(data[i]).to_u64()) * 1099511628211u64
+        x = (x ^ lower_ascii(data[i + 1]).to_u64()) * 1099511628211u64
+        x = (x ^ lower_ascii(data[i + 2]).to_u64()) * 1099511628211u64
+        let p1: u64 = x & mask
+        let p2: u64 = (x >> shift) & mask
+        bloom[p1 / 64u64] |= 1u64 << (p1 % 64u64)
+        bloom[p2 / 64u64] |= 1u64 << (p2 % 64u64)
+    }
+    bloom
+}
 
 pub struct ContentIndex {
     pub raw: std.bytes.Bytes,
@@ -116,13 +170,15 @@ pub fn build_content_index(root: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std
 }
 
 priv fn append_content_record(mut out: std.bytes.Bytes, path: [u8], st: std.sys.Stat, data: [u8]) {
-    let bloom = content_bloom(data)
+    let words: u64 = bloom_words_for_len(data.len)
+    let bloom = content_bloom_for(data, words)
     out.push_u64_le(path.len)
     out.push_bytes(path)
     out.push_u64_le(st.len)
     out.push_u64_le(st.modified.ns.to_u64())
     out.push_u64_le(st.inode)
-    for w in 0..128u64 { out.push_u64_le(bloom[w]) }
+    out.push_u64_le(words)
+    for w in 0..words { out.push_u64_le(bloom[w]) }
 }
 
 priv fn full_path(root: [u8], rel: [u8]) -> std.bytes.Bytes {
@@ -149,10 +205,10 @@ priv fn read_content_snapshot(root: std.bytes.Bytes) -> Option<ContentIndex> nee
     let data: Vec<u8> = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return .None }
     let raw: std.bytes.Bytes = std.bytes.Bytes.from_vec(data)
     let bytes: [u8] = raw.view_of()
-    if bytes.len < 24 || !std.bytes.eq(bytes[0..8], b"FPTCTX04") { return .None }
+    if bytes.len < 24 || !std.bytes.eq(bytes[0..8], b"FPTCTX07") { return .None }
     let root_mtime: u64 = load_u64(bytes, 8u64) ?? return .None
     let count: u64 = load_u64(bytes, 16u64) ?? return .None
-    if count > (bytes.len - 24u64) / 1056u64 { return .None }
+    if count > (bytes.len - 24u64) / MIN_RECORD_OVERHEAD { return .None }
     let offsets: Vec<u64> = Vec.with_capacity(count)
     let at: u64 = 24u64
     let pos: u64 = at
@@ -160,8 +216,10 @@ priv fn read_content_snapshot(root: std.bytes.Bytes) -> Option<ContentIndex> nee
         if pos + 8u64 > bytes.len() { return .None }
         offsets.push(pos)
         let plen: u64 = load_u64(bytes, pos) ?? return .None
-        if plen > bytes.len - pos { return .None }
-        let step: u64 = plen + 1056u64
+        if plen > bytes.len - pos || 8u64 + plen + 32u64 > bytes.len - pos { return .None }
+        let words: u64 = load_u64(bytes, pos + 8u64 + plen + 24u64) ?? return .None
+        if words < 8u64 || words > 128u64 || (words & (words - 1u64)) != 0u64 { return .None }
+        let step: u64 = 8u64 + plen + 32u64 + words * 8u64
         if pos + step > bytes.len() { return .None }
         pos += step
     }
@@ -217,14 +275,27 @@ pub fn ContentIndex.entry_fresh(c: ContentIndex, i: u64, len: u64, mtime: u64, i
     c.entry_len(i) == len && c.entry_mtime(i) == mtime && c.entry_inode(i) == inode
 }
 
-pub fn ContentIndex.entry_may_contain_sparse(c: ContentIndex, i: u64, sparse: [(u64, u64)]) -> bool {
+@overflow(wrap)
+pub fn ContentIndex.entry_may_contain_literal(c: ContentIndex, i: u64, pattern: str) -> bool {
     let off: u64 = c.offsets[i]
     let raw: [u8] = c.raw.view_of()
-    let plen: u64 = load_u64(raw, off) ?? 0u64
-    let bloom_off: u64 = off + 8u64 + plen + 24u64
-    for (word, bits) in sparse {
-        let v: u64 = load_u64(raw, bloom_off + word * 8u64) ?? 0u64
-        if (v & bits) != bits { return false }
+    let plen: u64 = load_u64(raw, off) ?? return false
+    let words: u64 = load_u64(raw, off + 8u64 + plen + 24u64) ?? return false
+    if words < 8u64 || words > 128u64 || (words & (words - 1u64)) != 0u64 { return false }
+    let bloom_off: u64 = off + 8u64 + plen + 32u64
+    if pattern.len < 3 { return true }
+    let (mask, shift) = bloom_mask_shift(words)
+    for i in 0..(pattern.len - 2) {
+        let x: u64 = 14695981039346656037u64
+        x = (x ^ lower_ascii(pattern.byte(i)).to_u64()) * 1099511628211u64
+        x = (x ^ lower_ascii(pattern.byte(i + 1u64)).to_u64()) * 1099511628211u64
+        x = (x ^ lower_ascii(pattern.byte(i + 2u64)).to_u64()) * 1099511628211u64
+        let p1: u64 = x & mask
+        let p2: u64 = (x >> shift) & mask
+        let w1: u64 = load_u64(raw, bloom_off + (p1 / 64u64) * 8u64) ?? return false
+        let w2: u64 = load_u64(raw, bloom_off + (p2 / 64u64) * 8u64) ?? return false
+        if (w1 & (1u64 << (p1 % 64u64))) == 0u64 { return false }
+        if (w2 & (1u64 << (p2 % 64u64))) == 0u64 { return false }
     }
     true
 }

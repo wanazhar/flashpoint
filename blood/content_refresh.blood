@@ -5,7 +5,7 @@ priv fn indexed_scan(o: GrepOpts, re: Regex, path: std.bytes.Bytes, data: [u8], 
     let result = grep_process_data(o, re, path, data)
     result.previous = previous
     if refresh && data.len == st.len {
-        let record = std.bytes.Bytes.with_capacity(1056u64 + path.len())
+        let record = std.bytes.Bytes.with_capacity(1064u64 + path.len())
         append_content_record(mut record, path.view_of(), st, data)
         result.record = record
     }
@@ -43,7 +43,13 @@ priv fn publish_content_changes(root: std.bytes.Bytes, files: [std.bytes.Bytes],
             keep[id] = true
         } else { continue }
         count += 1
-        size += 1056u64 + files[i].len()
+        if result.record.len() > 0 {
+            size += result.record.len()
+        } else if result.previous is .Some(id) {
+            let off = old.offsets[id]
+            let end = if id + 1u64 < old.entries_len() { old.offsets[id + 1u64] } else { old.raw.len() }
+            size += end - off
+        }
     }
     if count == files.len && count == old.entries_len() && old.root_mtime == st.modified.ns.to_u64()
         && write_delta(target, old, updates.view_of(), keep.view_of(), results, width) { return }
@@ -62,7 +68,8 @@ priv fn publish_content_changes(root: std.bytes.Bytes, files: [std.bytes.Bytes],
         let end = if id + 1 < old.entries_len() { old.offsets[id + 1] } else { raw.len }
         // Copy consecutive unchanged records together, breaking at a deletion
         // or at the insertion point for the next replacement.
-        let path = raw[off + 8u64..end - 1048u64]
+        let plen: u64 = load_u64(raw, off) ?? 0u64
+        let path = raw[off + 8u64..off + 8u64 + plen]
         if keep[id] && (cursor == updates.len() || std.bytes.cmp(files[updates[cursor]].view_of(), path) is Ordering.Greater) { continue }
         out.push_bytes(raw[start..off])
         while cursor < updates.len() {
