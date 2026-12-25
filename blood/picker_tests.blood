@@ -310,3 +310,22 @@ test "picker TestApp sanitizes raw paths before display" {
     assert !text.contains("\u{1b}")
     assert text.contains("bad\\e[31m\\n\\\\�")
 }
+
+test "picker preview scroll keys move the preview window" {
+    let picker = PickerState.new(move picker_paths(["/a.txt"]))
+    picker.show_preview = true
+    let text: str = ""
+    for i in 0..20u64 { text.push("line-$i\n") }
+    let path = std.bytes.Bytes.from_vec(std.bytes.of_str("/a.txt"))
+    PickerState.apply_preview(mut picker, path, text)
+    let app: tui.TestApp = tui.TestApp.new(64, 20)
+    picker_paint_grid(mut app.rt.grid, mut picker)
+    assert !app.contains("line-15")
+    let _ = picker.handle_key(picker_chord('e', terminal.MOD_CTRL))
+    for _ in 0..15 { let _ = picker.handle_key(picker_chord('e', terminal.MOD_CTRL)) }
+    assert picker.preview_scroll() > 0u64
+    picker_paint_grid(mut app.rt.grid, mut picker)
+    assert app.contains("line-15")
+    let _ = picker.handle_key(picker_chord('y', terminal.MOD_CTRL))
+    assert picker.preview_scroll() > 0u64
+}

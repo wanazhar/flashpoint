@@ -24,6 +24,7 @@ pub struct PickerState {
     view_rows: u64 = 24,
     view_capacity: u64 = 10,
     preview: Preview = Preview.new(),
+    preview_scroll: u64 = 0,
     accepted: Vec<std.bytes.Bytes>,
     status: PickerStatus = .Running,
 }
@@ -51,6 +52,7 @@ pub fn PickerState.selected(s: PickerState) -> u64 { s.selected }
 pub fn PickerState.checked(s: PickerState) -> [u64] { s.checked.view_of() }
 pub fn PickerState.accepted(s: PickerState) -> [std.bytes.Bytes] { s.accepted.view_of() }
 pub fn PickerState.status(s: PickerState) -> PickerStatus { s.status }
+pub fn PickerState.preview_scroll(s: PickerState) -> u64 { s.preview_scroll }
 
 /// Apply an asynchronous preview only when it still belongs to the selected row.
 pub fn PickerState.apply_preview(mut s: PickerState, path: std.bytes.Bytes, text: str) {
@@ -100,14 +102,17 @@ pub fn PickerState.apply_rank(mut s: PickerState, query: str, move hits: Vec<Ran
 }
 
 priv fn PickerState.select_next(mut s: PickerState) {
+    s.preview_scroll = 0u64
     if s.selected + 1 < s.hits.len() { s.selected += 1 }
 }
 
 priv fn PickerState.select_previous(mut s: PickerState) {
+    s.preview_scroll = 0u64
     if s.selected > 0 { s.selected -= 1 }
 }
 
 priv fn PickerState.select_delta(mut s: PickerState, delta: i64) {
+    s.preview_scroll = 0u64
     if s.hits.len() == 0 { s.selected = 0; return }
     let next: i64 = s.selected.to_i64() + delta
     s.selected = if next < 0 { 0 } else if next.to_u64() >= s.hits.len() { s.hits.len() - 1 } else { next.to_u64() }
@@ -239,6 +244,14 @@ pub fn PickerState.handle_key(mut s: PickerState, key: tui.KeyEvent) -> tui.Acti
     }
     if picker_ctrl(key, 'n') {
         s.select_next()
+        return .Redraw
+    }
+    if picker_ctrl(key, 'e') {
+        s.preview_scroll += 1u64
+        return .Redraw
+    }
+    if picker_ctrl(key, 'y') {
+        if s.preview_scroll > 0u64 { s.preview_scroll -= 1u64 }
         return .Redraw
     }
     if picker_plain(key) && key.code == terminal.KEY_HOME {
