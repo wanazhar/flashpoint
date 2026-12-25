@@ -1,0 +1,31 @@
+namespace fpt
+
+test "content bloom never rejects a present trigram across varied data" {
+    let samples: Vec<str> = [
+        "fn main() { let cafe = 1; }",
+        "alpha beta gamma delta",
+        "0123456789abcdefghijklmnopqrstuvwxyz",
+        "let x = 0xdeadbeef; // trailing comment",
+    ]
+    for sample in samples {
+        let bloom = content_bloom(std.bytes.of_str(sample).view_of())
+        for i in 0..(sample.len - 2) {
+            let tri = sample[i..i + 3].clone()
+            assert content_bloom_may_contain(bloom, content_pattern_bloom(tri))
+        }
+    }
+}
+
+test "path and query edge cases stay stable" {
+    let paths = Paths.from_lines(b"a\0b\0\n\xff\n")
+    assert paths.len() == 2
+    let hits = rank(paths, "a")
+    assert hits.len() >= 1
+    assert filter_flat(b"caf\xc3\xa9.rs\n", "cafe", false) is .None
+}
+
+test "git status parser handles empty and truncated input" {
+    assert git_status_parse(b"").len() == 0
+    assert git_status_parse(b" M").len() == 0
+    assert git_status_parse(b" M a\0").len() == 1
+}
