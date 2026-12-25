@@ -190,6 +190,7 @@ pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
     let cache_root: std.bytes.Bytes = if cache_ok { o.paths[0].clone() } else { std.bytes.Bytes.new() }
     let files: Vec<std.bytes.Bytes> = []
     let cache_dir: bool = false
+    let cache_path: str = ""
     if cache_ok {
         let maybe_dir: Option<std.sys.Stat> = try { Option.Some { value: std.sys.Fs.stat_os(std.path.OsPath.from_bytes(cache_root.view_of()))? } } catch { std.sys.IoError { .. } => Option.None {} }
         let is_dir: bool = maybe_dir is .Some(st) && st.kind is std.sys.FileKind.Dir
@@ -200,7 +201,9 @@ pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
                 .Some(paths) => paths,
                 .None => refresh_index(cache_root, false, base),
             }
-            if grep_cache_lookup(raw, cache_root, paths) is .Some(cached) {
+            let fixed_alternatives: bool = o.literal && (o.patterns.len() > 1 || o.patterns[0].len == 0)
+            cache_path = grep_cache_path(raw, cache_root, fixed_alternatives)
+            if grep_cache_lookup(cache_path, cache_root, paths) is .Some(cached) {
                 let (cached_out, cached_status) = cached
                 if !o.quiet {
                     try {
@@ -297,7 +300,7 @@ pub fn exec_grep(raw: [std.bytes.Bytes]) -> Option<u8>
         emit_summary(mut out, bytes_searched, bytes_printed, matched_lines_total, matches_total, searches, with_match)
     }
     if cache_dir {
-        grep_cache_store(raw, cache_root, files.view_of(), mapped.view_of(), width, if any { 1u8 } else { 0u8 }, out.view_of())
+        grep_cache_store(cache_path, files.view_of(), mapped.view_of(), width, if any { 1u8 } else { 0u8 }, out.view_of())
     }
     if !o.quiet {
         try {

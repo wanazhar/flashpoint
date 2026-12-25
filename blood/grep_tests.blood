@@ -79,12 +79,12 @@ test "negative SIMD blocks preserve ordered candidates at every lane boundary" {
 }
 
 test "greedy repeats choose the first successful alternative without recursion" {
-    let re = parse_regex("a*ab|a+", false, false)
+    let re = parse_regex("a*ab|a+", false)
     let spans = find_matches(re, b"aaaab aa", false)
     assert spans.len() == 2
     assert spans[0].0 == 0 && spans[0].1 == 5
     assert spans[1].0 == 6 && spans[1].1 == 8
-    let huge = parse_regex("a{99999999999999999999999999999999}", false, false)
+    let huge = parse_regex("a{99999999999999999999999999999999}", false)
     assert find_matches(huge, b"aaa", false).len() == 0
 }
 
@@ -94,5 +94,5 @@ test "ambiguous repetitions fail in bounded work" {
     pattern.push("b")
     let data = std.bytes.Bytes.new()
     for _ in 0..4096u64 { data.push_byte('a') }
-    assert find_matches(parse_regex(pattern, false, false), data.view_of(), false).len() == 0
+    assert find_matches(parse_regex(pattern, false), data.view_of(), false).len() == 0
 }
