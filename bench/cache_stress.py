@@ -38,6 +38,16 @@ def exercise(binary, tmp, seed, steps):
     patterns = ("needle", "absent", "n[e]+dle")
     for pattern in patterns:
         check(binary, root, env, pattern)
+    # Keep the old inode allocated until the replacement is ready. A Bloom
+    # entry keyed only by length and mtime would hide the new match.
+    victim = files[2]
+    original = victim.stat()
+    replacement = tmp / "replacement"
+    replacement.write_bytes(b"absent\n")
+    os.utime(replacement, ns=(original.st_atime_ns, original.st_mtime_ns))
+    replacement.replace(victim)
+    check(binary, root, env, "absent")
+    check(binary, root, env, "needle")
     for step in range(steps):
         path = rng.choice(files)
         op = rng.choice(("write", "remove", "replace", "rename", "ignore", "truncate"))
