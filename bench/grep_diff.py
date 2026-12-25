@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+SIZES = (31, 32, 33, 16383, 16384, 16385, 65535, 65536, 65537)
 CASES = [
     ["main"], ["-w", "main"], ["-i", "MAIN"], ["-F", "main()"],
     ["-l", "main"], ["-c", "main"], ["-C", "1", "main"],
@@ -16,6 +17,7 @@ CASES = [
     ["-e", "main", "-e", "cafe"], ["main", "sub"], ["--hidden", "main"],
     ["--no-ignore", "main"], ["main", "binary.dat"], ["main", "invalid.txt"],
     ["main", "sub/empty.txt"], ["zzz"],
+    *[["-i", "-F", "needle", f".edge-{size}"] for size in SIZES],
 ]
 
 
@@ -92,6 +94,9 @@ def main():
             "binary.dat": b"main\x00more\n",
             "invalid.txt": b"main\xff\n",
         }
+        # A final unterminated match across SIMD, stack-buffer and mmap cutoffs.
+        for size in SIZES:
+            files[f".edge-{size}"] = b"x" * (size - 6) + b"NeEdLe"
         for name, data in files.items():
             path = Path(root, name)
             path.parent.mkdir(parents=True, exist_ok=True)
