@@ -9,7 +9,7 @@
 ![Blood](https://img.shields.io/badge/Blood-0.0.23-8B0000?style=flat-square&labelColor=1a0000)
 ![Dependencies](https://img.shields.io/badge/dependencies-zero-8B0000?style=flat-square&labelColor=1a0000)
 ![Runtime](https://img.shields.io/badge/runtime-subprocess--free-8B0000?style=flat-square&labelColor=1a0000)
-![Platform](https://img.shields.io/badge/verified-Linux%20aarch64-8B0000?style=flat-square&labelColor=1a0000)
+![Platform](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS-8B0000?style=flat-square&labelColor=1a0000)
 
 ```text
             ▄▄▄▄▄▄▄            
@@ -37,8 +37,10 @@ workspace remains in the repository as a behavioral and performance reference.
 
 ## Get fpt
 
-There are no published release binaries yet. Build `fpt` from this checkout and
-install the built binary with the repository script.
+Download the archive and checksum for Linux ARM64, Linux x86-64 or macOS on Apple Silicon from the
+[latest release](https://github.com/wanazhar/flashpoint/releases/latest).
+Follow the [verification and installation guide](blood/RELEASE.md) or build
+from source.
 
 ### Build from source
 
@@ -174,7 +176,7 @@ python3 bench/all_tools.py
 
 ## Scope and limits
 
-- Linux aarch64 is verified; other platforms are intentionally out of scope for now.
+- Release builds target Linux ARM64, Linux x86-64 and macOS on Apple Silicon.
 - `--grep` implements a practical ripgrep-compatible subset with grouped and
   named captures, backreferences, lookarounds, and UTF-8 Unicode classes.
 - Native git status handles worktree and staged additions, modifications,

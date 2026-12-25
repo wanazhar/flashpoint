@@ -75,31 +75,15 @@ priv struct GitDirEntry {
 
 priv fn list_git_dir(dir: [u8]) -> Vec<GitDirEntry> needs { std.sys.Fs, std.os.Libc } {
     let out: Vec<GitDirEntry> = []
-    let fd = std.sys.Fs.open_os(std.path.OsPath.from_bytes(dir), .Read) catch { std.sys.IoError { .. } => return out }
-    defer std.sys.Fs.close_quiet(move fd)
-    let raw = fd.borrow().raw_fd()
-    let buf: [u8; 16384] = [0u8; 16384]
-    while true {
-        let got_res: Result<i64, std.os.Errno> = try {
-            .Ok(provide { std.os.FdAtSys } { std.os.getdents64(raw, mut buf)? })
-        } catch {
-            err => .Err(err),
-        }
-        let .Ok(got) = got_res else { break }
-        if got <= 0i64 { break }
-        let at: u64 = 0u64
-        let lim: u64 = got.to_u64()
-        while at + 19u64 <= lim && at < buf.len {
-            let reclen: u64 = (buf[at + 16u64].to_u64()) | (buf[at + 17u64].to_u64() << 8u64)
-            if reclen == 0u64 || at + reclen > lim { break }
-            let name_start: u64 = at + 19u64
-            let name_end: u64 = std.bytes.find_byte(buf[0..at + reclen], name_start, at + reclen, 0u8)
-            let name: [u8] = buf[name_start..std.num.min(name_end, at + reclen)]
-            if !(name.len == 1u64 && name[0] == '.') && !(name.len == 2u64 && name[0] == '.' && name[1] == '.') {
-                out.push(GitDirEntry { name: std.bytes.Bytes.from_vec(name.to_vec()) })
-            }
-            at += reclen
-        }
+    let fd = std.os.DirFd.open_dir_bytes(dir) catch { std.os.Errno { .. } => return out }
+    defer std.os.DirFd.close_quiet(move fd)
+    let cursor = std.os.DirCursor.new()
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let next = cursor.next(fd, mut buf, 16384) catch { std.os.Errno { .. } => break }
+        let .Some(entry) = next else { break }
+        let name = buf.view_range(entry.name_off, entry.name_off + entry.name_len)
+        out.push(GitDirEntry { name: std.bytes.Bytes.from_vec(name.to_vec()) })
     }
     out
 }

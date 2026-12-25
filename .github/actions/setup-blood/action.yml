@@ -1,0 +1,32 @@
+name: Set up Blood
+description: Install the compiler and native test tools
+runs:
+  using: composite
+  steps:
+    - name: Install macOS test tools
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        export HOMEBREW_NO_AUTO_UPDATE=1
+        for tool in bash fish ripgrep; do
+          brew list --versions "$tool" >/dev/null || brew install "$tool"
+        done
+        echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+        echo "TMPDIR=/tmp" >> "$GITHUB_ENV"
+        echo "MACOSX_DEPLOYMENT_TARGET=15.0" >> "$GITHUB_ENV"
+    - name: Install Linux test tools
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y zsh fish ripgrep clang libc-devtools time
+    - name: Install Blood
+      shell: bash
+      env:
+        BLOOD_VERSION: '0.0.23'
+      run: |
+        installer="$RUNNER_TEMP/install-blood.sh"
+        curl --retry 3 --retry-max-time 45 -fsSL -o "$installer" \
+          "https://github.com/anomalyco/blood/raw/v$BLOOD_VERSION/tools/install/install.sh"
+        sh "$installer" --version "$BLOOD_VERSION"
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"

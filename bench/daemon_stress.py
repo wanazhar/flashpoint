@@ -4,6 +4,7 @@
 import argparse
 import concurrent.futures
 import os
+import sys
 import socket
 import subprocess
 import tempfile
@@ -21,12 +22,14 @@ def exact(conn, n):
     return bytes(data)
 
 
-def query(sock, pattern):
+def query(sock, pattern, delay=0):
     with socket.socket(socket.AF_UNIX) as conn:
         conn.settimeout(10)
         conn.connect(str(sock))
         frame = len(pattern).to_bytes(8, "little") + pattern
         conn.sendall(frame[:3])
+        if delay:
+            time.sleep(delay)
         conn.sendall(frame[3:])
         size = int.from_bytes(exact(conn, 8), "little")
         if size > 1024 * 1024:
@@ -43,7 +46,7 @@ def run(binary, base, rounds):
     cache = base / "cache"
     env = {k: v for k, v in os.environ.items() if not k.startswith("FPT_")}
     env.update(XDG_CACHE_HOME=str(cache), HOME=str(base))
-    names = [f"item-{i}.rs".encode() for i in range(150)] + [b"item-\xff.rs"]
+    names = [f"item-{i}.rs".encode() for i in range(150)] + ["item-中.rs".encode() if sys.platform == "darwin" else b"item-\xff.rs"]
     for name in names:
         (root / os.fsdecode(name)).touch()
     with subprocess.Popen([binary, "--serve", "."], cwd=root, env=env,
@@ -64,6 +67,9 @@ def run(binary, base, rounds):
             else:
                 raise TimeoutError("daemon did not answer")
 
+            # Ensure the server waits for a partial header even when no more
+            # bytes are immediately readable after accept.
+            assert query(sock, b"item", delay=0.1) == sorted(names)
             with concurrent.futures.ThreadPoolExecutor(8) as pool:
                 for i in range(rounds):
                     added = root / "item-extra.rs"

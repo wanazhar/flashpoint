@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export PATH="$HOME/.blood/bin:$PATH"
 export BLOOD_PKG_ALLOW_LOCAL=1
+python3 -B ../bench/release_test.py
 blood check
 blood test
 FPT_CHECK_SHELLS=1 ./release.sh

@@ -19,6 +19,8 @@ def main():
         p=subprocess.run([str(a.blood.resolve()),'--mcp'],input=data,capture_output=True,check=True,timeout=10)
         rows=[json.loads(x) for x in p.stdout.splitlines()]
         assert rows[0]['result']['serverInfo']['name']=='fpt'
+        version = subprocess.check_output([a.blood.resolve(), "--version"], text=True).strip()
+        assert version == "fpt " + rows[0]["result"]["serverInfo"]["version"]
         assert rows[1]['result']['tools'][0]['name']=='find_files'
         assert 'a.txt' in rows[2]['result']['content'][0]['text']
         assert 'a.txt:1: needle' in rows[3]['result']['content'][0]['text']

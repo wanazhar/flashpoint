@@ -1,6 +1,20 @@
 name: ci
-on: [push, pull_request]
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+permissions:
+  contents: read
 jobs:
+  macos:
+    if: github.event_name == 'pull_request'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+      - run: ./blood/ci.sh
   blood:
     runs-on: ubuntu-latest
     steps:
@@ -8,15 +22,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: Install build and test tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y zsh fish ripgrep clang libc-devtools time
-      - name: Install Blood 0.0.23
-        run: |
-          curl --retry 3 --retry-max-time 45 -fsSLO https://github.com/anomalyco/blood/raw/v0.0.23/tools/install/install.sh
-          sh install.sh --version 0.0.23
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/setup-blood
       - name: Run Blood checks, tests, build, and differential suites
         run: ./blood/ci.sh
       - name: Compare the PR merge with its base on this runner

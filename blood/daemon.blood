@@ -186,6 +186,11 @@ pub fn daemon_start(root: std.bytes.Bytes, cache_base: str, index_base: str) -> 
 }
 
 priv fn serve_connection(conn: std.os.Fd, root: std.bytes.Bytes, index_base: str) needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
+    // Darwin accepts sockets with the listener's nonblocking flag. A frame
+    // can span several writes, so wait for the rest of each request.
+    if std.os.macos() {
+        std.os.fcntl_nonblocking(conn.borrow().raw_fd(), false) catch { std.os.Errno { .. } => return }
+    }
     let .Some(frame) = recv_frame(conn) else { return }
     let query: str = try {
         std.bytes.to_str(frame.view_of())?
