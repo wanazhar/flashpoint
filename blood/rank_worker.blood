@@ -30,7 +30,7 @@ priv fn can_refine(previous: str, query: str) -> bool {
 }
 
 /// Score complete queries in the background and wake the UI for every result.
-pub fn rank_worker(paths: Paths, boosts: [u64], commands: std.sync.Channel<str>, move results: std.sync.Sink<RankMsg>, waker: terminal.Waker)
+pub fn rank_worker(paths: Paths, boosts: [u64], statuses: [GitStatus], commands: std.sync.Channel<str>, move results: std.sync.Sink<RankMsg>, waker: terminal.Waker)
     needs { std.tasks.Tasks }
 
 {
@@ -44,11 +44,12 @@ pub fn rank_worker(paths: Paths, boosts: [u64], commands: std.sync.Channel<str>,
             .None => try { commands.recv()? } catch { std.sync.ChannelClosed {} => break },
         }
         pending = .None
+        let filters = picker_query_tokens(query)
         let refine: bool = refinable && can_refine(previous_query, query)
         let hits = if refine {
             rank_boosted_ids(paths, query, previous_ids.view_of(), boosts)
         } else {
-            let (ranked, replacement) = rank_interruptible(paths, query, boosts, commands)
+            let (ranked, replacement) = rank_interruptible(paths, filters, boosts, statuses, commands)
             if replacement.is_some() {
                 pending = replacement
                 continue
@@ -56,7 +57,7 @@ pub fn rank_worker(paths: Paths, boosts: [u64], commands: std.sync.Channel<str>,
             ranked
         }
         let total: u64 = hits.len()
-        let next_refinable: bool = total <= PICKER_HIT_CAP && query.len > 0
+        let next_refinable: bool = total <= PICKER_HIT_CAP && query.len > 0 && !picker_filtered(filters)
         previous_ids.clear()
         if next_refinable {
             for i in 0..hits.len() { previous_ids.push(hits[i].index) }
