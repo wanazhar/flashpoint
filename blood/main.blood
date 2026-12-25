@@ -20,6 +20,7 @@ pub enum RunMode {
     Search { query: str },
     FuzzyGrep { pattern: str },
     Completions { shell: str },
+    Init { shell: str },
     Index,
     Forget,
     Stats,
@@ -47,6 +48,7 @@ priv struct Cli {
     @cli.Command(value_name: "PATTERN", help: "search file contents with ripgrep-compatible options") grep: Option<str>,
     @cli.Command(value_name: "PATTERN", help: "time-budgeted fuzzy content search") fuzzy_grep: Option<str>,
     @cli.Command(value_name: "SHELL", help: "print shell completions (bash, zsh, fish, or powershell)") completions: Option<str>,
+    @cli.Command(value_name: "SHELL", help: "print shell integration (bash, zsh, or fish)") init: Option<str>,
     @cli.Command(help: "force filter mode to read candidates from stdin") stdin: bool,
     @cli.Command(help: "always walk instead of using the path index or daemon") no_index: bool,
     @cli.Command(short: "H", help: "include hidden files and directories") hidden: bool,
@@ -108,7 +110,7 @@ pub fn parse_args_bytes(raw_args: [std.bytes.Bytes]) -> Options fails { Fault } 
             .Error { .. } => Fault.Usage { message },
         },
     }
-    let mode_flags: u64 = (if c.list { 1 } else { 0 }) + (if c.filter.is_some() { 1 } else { 0 }) + (if c.fuzzy_grep.is_some() { 1 } else { 0 }) + (if c.completions.is_some() { 1 } else { 0 }) + (if c.index { 1 } else { 0 }) + (if c.forget { 1 } else { 0 }) + (if c.info { 1 } else { 0 }) + (if c.serve { 1 } else { 0 })
+    let mode_flags: u64 = (if c.list { 1 } else { 0 }) + (if c.filter.is_some() { 1 } else { 0 }) + (if c.fuzzy_grep.is_some() { 1 } else { 0 }) + (if c.completions.is_some() { 1 } else { 0 }) + (if c.init.is_some() { 1 } else { 0 }) + (if c.index { 1 } else { 0 }) + (if c.forget { 1 } else { 0 }) + (if c.info { 1 } else { 0 }) + (if c.serve { 1 } else { 0 })
     if mode_flags > 1 {
         fail Fault.Usage { message: "fpt: choose only one mode (--list, --filter, --completions, --index, --forget, or --info)" }
     }
@@ -189,6 +191,8 @@ pub fn parse_args_bytes(raw_args: [std.bytes.Bytes]) -> Options fails { Fault } 
         if c.args.len() == 1 { o.root = std.bytes.Bytes.from_vec(c.args[0].path.view_of().to_vec()); o.root_given = true }
     } else if c.completions is .Some(shell) {
         o.mode = .Completions { shell }
+    } else if c.init is .Some(shell) {
+        o.mode = .Init { shell }
     } else if c.list {
         o.mode = .List
         if c.args.len() == 1 {
@@ -307,6 +311,13 @@ priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
         RunMode.Completions { shell } => {
             let .Some(script) = completion_script(shell) else {
                 fail Fault.Usage { message: "fpt: unsupported shell '$shell'; expected bash, zsh, fish, or powershell" }
+            }
+            out.push_str(script)
+            0
+        },
+        RunMode.Init { shell } => {
+            let .Some(script) = shell_init_script(shell) else {
+                fail Fault.Usage { message: "fpt: unsupported shell '$shell'; expected bash, zsh, or fish" }
             }
             out.push_str(script)
             0
