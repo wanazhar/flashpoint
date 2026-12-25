@@ -6,7 +6,7 @@
 
 *Fast, raw-byte-safe, dependency-free. No external Blood packages. No C. No runtime subprocesses.*
 
-![Blood](https://img.shields.io/badge/Blood-0.0.22-8B0000?style=flat-square&labelColor=1a0000)
+![Blood](https://img.shields.io/badge/Blood-0.0.23-8B0000?style=flat-square&labelColor=1a0000)
 ![Dependencies](https://img.shields.io/badge/dependencies-zero-8B0000?style=flat-square&labelColor=1a0000)
 ![Runtime](https://img.shields.io/badge/runtime-subprocess--free-8B0000?style=flat-square&labelColor=1a0000)
 ![Platform](https://img.shields.io/badge/verified-Linux%20aarch64-8B0000?style=flat-square&labelColor=1a0000)
@@ -42,7 +42,7 @@ install the built binary with the repository script.
 
 ### Build from source
 
-The implementation is in `blood/`. Requires the Blood compiler (`0.0.22`
+The implementation is in `blood/`. Requires the Blood compiler (`0.0.23`
 verified) and its native Clang toolchain on `PATH`:
 
 ```sh

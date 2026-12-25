@@ -9,10 +9,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ripgrep clang
-      - name: Install Blood 0.0.22
+      - name: Install Blood 0.0.23
         run: |
-          curl --retry 3 --retry-max-time 45 -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-          sh install.sh --version 0.0.22
+          curl --retry 3 --retry-max-time 45 -fsSLO https://github.com/anomalyco/blood/raw/v0.0.23/tools/install/install.sh
+          sh install.sh --version 0.0.23
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - name: Run Blood checks, tests, build, and differential suites
         run: ./blood/ci.sh
