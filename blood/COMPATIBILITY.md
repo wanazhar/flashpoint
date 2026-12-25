@@ -31,7 +31,8 @@
 - Parenthesized groups capture numbered spans for `$N` replacement; named groups
   support `$name` / `${name}` replacement. Numeric and named backreferences use
   `\1` and `\k<name>`. Lookahead and lookbehind assertions use `(?=...)`,
-  `(?!...)`, `(?<=...)`, and `(?<!...)`.
+  `(?!...)`, `(?<=...)`, and `(?<!...)`; variable lookarounds inspect at most
+  1 KiB around the current position.
 
 Quantified regexes use iterative suffix matching with work proportional to
 token count times subject length and linear temporary storage in subject

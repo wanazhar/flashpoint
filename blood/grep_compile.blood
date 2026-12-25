@@ -86,6 +86,7 @@ priv struct Regex {
     subs: Vec<Regex>,
     names: Vec<(str, u64)>,
     has_backref: bool,
+    fixed_len: i64,
 }
 
 priv fn lower(b: u8) -> u8 {
@@ -612,17 +613,55 @@ priv fn needs_nfa(pattern: str) -> bool {
     false
 }
 
+priv fn node_fixed_len(node: Node) -> i64 {
+    if node.kind is NodeKind.Atom {
+        let k = node.tok.kind
+        if (k is TokKind.Start) || (k is TokKind.End) || (k is TokKind.Boundary) { return 0i64 }
+        if (k is TokKind.UnicodeLetter) || (k is TokKind.UnicodeDigit) { return -1i64 }
+        return 1i64
+    }
+    if node.kind is NodeKind.Backref { return -1i64 }
+    if node.kind is NodeKind.Look { return 0i64 }
+    if node.kind is NodeKind.Group { return node_fixed_len(node.kids[0]) }
+    if node.kind is NodeKind.Seq {
+        let total: i64 = 0i64
+        for kid in node.kids {
+            let v: i64 = node_fixed_len(kid)
+            if v < 0i64 { return -1i64 }
+            total += v
+        }
+        return total
+    }
+    if node.kind is NodeKind.Alt {
+        if node.kids.len() == 0u64 { return 0i64 }
+        let first: i64 = node_fixed_len(node.kids[0])
+        if first < 0i64 { return -1i64 }
+        for i in 1..node.kids.len() {
+            if node_fixed_len(node.kids[i]) != first { return -1i64 }
+        }
+        return first
+    }
+    if node.kind is NodeKind.Repeat {
+        if node.min != node.max { return -1i64 }
+        let v: i64 = node_fixed_len(node.kids[0])
+        if v < 0i64 { return -1i64 }
+        return v * node.min.to_i64()
+    }
+    -1i64
+}
+
 priv fn compile_sub_node(node: Node, ignore_case: bool) -> Regex {
+    let fixed: i64 = node_fixed_len(node)
     let prog: Vec<Inst> = []
     let toks: Vec<Tok> = []
     let group_count: Vec<u64> = [0u64]
     let subs: Vec<Regex> = []
-    let frag = compile_ast_node(node, mut prog, mut toks, mut group_count, mut subs, ignore_case)
+    let frag = compile_ast_node(node.clone(), mut prog, mut toks, mut group_count, mut subs, ignore_case)
     let match_pc: u64 = emit_inst(mut prog, Inst { kind: .Match, tok: 0u64, x: 0u64, y: 0u64 })
     patch_exits(mut prog, frag.exits, match_pc)
     let lits: Vec<str> = []
     let names: Vec<(str, u64)> = []
-    Regex { alts: [], ignore_case, literals: lits, all_literal: false, first_lit: Option.None {}, prog, tokens: toks, nfa: true, start: frag.start, groups: group_count[0], subs, names, has_backref: node_has_backref(node) }
+    Regex { alts: [], ignore_case, literals: lits, all_literal: false, first_lit: Option.None {}, prog, tokens: toks, nfa: true, start: frag.start, groups: group_count[0], subs, names, has_backref: node_has_backref(node), fixed_len: fixed }
 }
 
 priv fn compile_nfa(pattern: str, ignore_case: bool) -> Regex {
@@ -632,6 +671,7 @@ priv fn compile_nfa(pattern: str, ignore_case: bool) -> Regex {
     let assigned = assign_groups(move parsed_root, mut counter, mut names)
     let root = resolve_backrefs(move assigned, names.clone())
     let has_br: bool = node_has_backref(root.clone())
+    let fixed: i64 = node_fixed_len(root.clone())
     let prog: Vec<Inst> = []
     let toks: Vec<Tok> = []
     let group_count: Vec<u64> = [0u64]
@@ -640,7 +680,7 @@ priv fn compile_nfa(pattern: str, ignore_case: bool) -> Regex {
     let match_pc: u64 = emit_inst(mut prog, Inst { kind: .Match, tok: 0u64, x: 0u64, y: 0u64 })
     patch_exits(mut prog, frag.exits, match_pc)
     let lits: Vec<str> = []
-    Regex { alts: [], ignore_case, literals: lits, all_literal: false, first_lit: Option.None {}, prog, tokens: toks, nfa: true, start: frag.start, groups: group_count[0], subs, names, has_backref: has_br }
+    Regex { alts: [], ignore_case, literals: lits, all_literal: false, first_lit: Option.None {}, prog, tokens: toks, nfa: true, start: frag.start, groups: group_count[0], subs, names, has_backref: has_br, fixed_len: fixed }
 }
 
 priv fn parse_regex(pattern: str, ignore_case: bool) -> Regex {
@@ -694,7 +734,7 @@ priv fn finish_regex(move alts: Vec<Vec<Tok>>, ignore_case: bool) -> Regex {
         let tok = alts[0][0]
         if tok.kind is TokKind.Lit && tok.min >= 1u64 { first_lit = Option.Some(tok.ch) }
     }
-    Regex { alts, ignore_case, literals: lits, all_literal: all_lit, first_lit, prog: [], tokens: [], nfa: false, start: 0u64, groups: 0u64, subs: [], names: [], has_backref: false }
+    Regex { alts, ignore_case, literals: lits, all_literal: all_lit, first_lit, prog: [], tokens: [], nfa: false, start: 0u64, groups: 0u64, subs: [], names: [], has_backref: false, fixed_len: -1i64 }
 }
 
 priv fn compile_patterns(o: GrepOpts) -> Regex {
