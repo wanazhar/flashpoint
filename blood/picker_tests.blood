@@ -271,12 +271,28 @@ test "picker TestApp renders help and selected-path preview" {
     assert app.contains("alpha")
 }
 
+test "picker ignores stale async preview results" {
+    let picker = PickerState.new(move picker_paths(["/a.txt", "/b.txt"]))
+    picker.show_preview = true
+    let a = std.bytes.Bytes.from_vec(std.bytes.of_str("/a.txt"))
+    let b = std.bytes.Bytes.from_vec(std.bytes.of_str("/b.txt"))
+    PickerState.apply_preview(mut picker, a, "AAA")
+    assert picker.current_preview() == .Some("AAA")
+    PickerState.apply_preview(mut picker, b, "BBB")
+    assert picker.current_preview() == .Some("AAA")
+    let _ = picker.handle_key(picker_key(terminal.KEY_DOWN))
+    PickerState.apply_preview(mut picker, b, "BBB")
+    assert picker.current_preview() == .Some("BBB")
+}
+
 test "picker refreshes file preview content only for the selected path" {
     provide { std.sys.MemFs } {
         std.sys.Fs.write("/main.txt", b"fn main() {\n")?
         let picker = PickerState.new(move picker_paths(["/main.txt"]))
         picker.show_preview = true
-        picker.refresh_preview()
+        let path = std.bytes.Bytes.from_vec(std.bytes.of_str("/main.txt"))
+        let text = load_preview_text(path.view_of())
+        PickerState.apply_preview(mut picker, path, text)
         let app: tui.TestApp<u8> = tui.TestApp.new<u8>(64, 16)
         picker_paint_grid(mut app.rt.grid, mut picker)
         assert app.contains("fn main()")

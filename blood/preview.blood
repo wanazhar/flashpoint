@@ -11,22 +11,15 @@ pub struct Preview {
 
 pub fn Preview.new() -> Preview { Preview {} }
 
-/// Reuse the current preview when the selection has not changed. Read errors become
-/// visible status text rather than aborting the picker.
-pub fn Preview.update(mut p: Preview, path: [u8]) needs { std.sys.Fs } {
-    if std.bytes.eq(p.path.view_of(), path) { return }
-    p.path = std.bytes.Bytes.from_vec(path.to_vec())
-    p.text = ""
+/// Read and sanitize a bounded preview for one raw path.
+pub fn load_preview_text(path: [u8]) -> str needs { std.sys.Fs } {
     let os_path = std.path.OsPath.from_bytes(path)
     let opened: Result<std.os.Fd, std.sys.IoError> = try {
         .Ok(std.sys.Fs.open_os(os_path, .ReadNonBlock)?)
     } catch {
         e => .Err(e),
     }
-    let .Ok(fd) = opened else {
-        p.text = "[preview unavailable]"
-        return
-    }
+    let .Ok(fd) = opened else { return "[preview unavailable]" }
     defer std.sys.Fs.close_quiet(move fd)
     let data = std.bytes.Bytes.with_capacity(PREVIEW_BYTES)
     let read: Result<u64, std.sys.IoError> = try {
@@ -34,10 +27,7 @@ pub fn Preview.update(mut p: Preview, path: [u8]) needs { std.sys.Fs } {
     } catch {
         e => .Err(e),
     }
-    if read.is_err() {
-        p.text = "[preview unavailable]"
-        return
-    }
+    if read.is_err() { return "[preview unavailable]" }
     let text: str = std.text.from_utf8_lossy(data.view_of())
     let lines: Vec<str> = text.split("\n")
     let count: u64 = std.num.min(lines.len(), PREVIEW_LINES)
@@ -47,5 +37,10 @@ pub fn Preview.update(mut p: Preview, path: [u8]) needs { std.sys.Fs } {
         shown.push_str(lines[i])
     }
     if count < lines.len() { shown.push_str("\n…") }
-    p.text = terminal.sanitize_visible(std.text.from_utf8_lossy(shown.view_of()))
+    terminal.sanitize_visible(std.text.from_utf8_lossy(shown.view_of()))
+}
+
+pub fn Preview.set(mut p: Preview, path: [u8], text: str) {
+    p.path = std.bytes.Bytes.from_vec(path.to_vec())
+    p.text = text.clone()
 }

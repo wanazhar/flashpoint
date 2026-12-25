@@ -60,7 +60,9 @@ pub fn picker_paint_grid(mut g: terminal.Grid, mut s: PickerState) {
     if s.show_preview {
         let at = next + (if s.show_help { 6 } else { 0 })
         if at < rows { terminal.put_str(mut g, 0, at, "Preview", bold) }
-        let text = if s.preview.text.len > 0 { s.preview.text.clone() } else if s.selected_id() is .Some(id) { grid_path(s.paths.get(id)) } else { "No selection" }
+        let text = if s.current_preview() is .Some(text) { text }
+            else if s.selected_id() is .Some(id) { grid_path(s.paths.get(id)) }
+            else { "No selection" }
         let lines: Vec<str> = text.split("\n")
         for i in 0..std.num.min(lines.len(), 8u64) {
             if at + 1 + i < rows { terminal.put_str_fit(mut g, 0, at + 1 + i, width, lines[i], plain, .Right) }

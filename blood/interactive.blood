@@ -4,9 +4,8 @@ namespace fpt
 priv const PICKER_POLL_NS: u64 = 16_000_000
 
 priv fn picker_flush(mut rt: tui.Runtime<RankMsg>, mut h: terminal.Host, mut s: PickerState) -> bool
-    needs { std.sys.Fs, terminal.HostSys, std.os.Libc, std.os.ExitCleanup }
+    needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup }
 {
-    s.refresh_preview()
     terminal.clear(mut rt.grid)
     picker_paint_grid(mut rt.grid, mut s)
     let _ = rt.commit()
@@ -40,6 +39,30 @@ priv fn picker_drain_results(mut rt: tui.Runtime<RankMsg>, ch: std.sync.Channel<
     }
 }
 
+priv fn picker_drain_previews(mut rt: tui.Runtime<RankMsg>, ch: std.sync.Channel<PreviewMsg>, mut s: PickerState) {
+    let drained: u64 = 0
+    while drained < 256 {
+        match ch.try_recv() {
+            .Ok(PreviewMsg.Loaded { path, text }) => {
+                s.apply_preview(path, text)
+                rt.mark_dirty()
+                drained += 1
+            },
+            .Err(_) => break,
+        }
+    }
+}
+
+priv fn picker_request_preview(s: PickerState, ch: std.sync.Channel<std.bytes.Bytes>, mut requested: std.bytes.Bytes) {
+    if !s.show_preview { return }
+    if s.selected_path() is .Some(path) {
+        if !std.bytes.eq(requested.view_of(), path.view_of()) {
+            requested = path.clone()
+            preview_send_latest(ch, move path)
+        }
+    }
+}
+
 /// Collect candidates once, run the picker, then print accepted raw paths after the
 /// terminal has closed. Ranking runs on a worker with newest-query coalescing.
 pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
@@ -65,6 +88,9 @@ pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
     let waker = wake.waker()
     let result_ch = std.sync.Channel.new<RankMsg>(2)
     let command_ch = std.sync.Channel.new<str>(1)
+    let preview_cmd = std.sync.Channel.new<std.bytes.Bytes>(1)
+    let preview_res = std.sync.Channel.new<PreviewMsg>(2)
+    let preview_waker = wake.waker()
     let status = 0
     let worker_paths = state.paths.clone()
     let frecency = FrecencyStore.load_for(opts.root)
@@ -74,6 +100,9 @@ pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
         let worker = fork {
             rank_worker(worker_paths, boosts.view_of(), command_ch, result_ch.sink(), waker)
         }
+        let preview_task = fork {
+            preview_worker(preview_cmd, preview_res.sink(), preview_waker)
+        }
         let h = tui.open_host(config)
         if !h.is_tty() {
             status = terminal.Host.close(move h)
@@ -82,9 +111,12 @@ pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
             if ws.ws_col > 0 && ws.ws_row > 0 { rt.resize(ws.ws_col, ws.ws_row) }
             let scratch: [u8; 4096] = [0; 4096]
             let events = Vec.with_capacity<terminal.Event>(64)
+            let requested_preview: std.bytes.Bytes = std.bytes.Bytes.new()
             let quit = false
             while !quit && h.is_tty() {
                 picker_drain_results(mut rt, result_ch, mut state)
+                picker_drain_previews(mut rt, preview_res, mut state)
+                picker_request_preview(state, preview_cmd, mut requested_preview)
                 if rt.is_dirty() && !picker_flush(mut rt, mut h, mut state) {
                     status = 1
                     break
@@ -129,10 +161,15 @@ pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
         }
         std.sync.Channel.close(command_ch)
         std.sync.Channel.close(result_ch)
+        std.sync.Channel.close(preview_cmd)
+        std.sync.Channel.close(preview_res)
         worker.cancel()
+        preview_task.cancel()
     }
     std.sync.Channel.release(command_ch)
     std.sync.Channel.release(result_ch)
+    std.sync.Channel.release(preview_cmd)
+    std.sync.Channel.release(preview_res)
     if status != 0 { return 2 }
     if state.status() is PickerStatus.Cancelled { return 0 }
     frecency.record_and_save(state.accepted())

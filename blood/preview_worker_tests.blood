@@ -1,0 +1,12 @@
+namespace fpt
+
+test "preview command channel keeps only the newest pending path" {
+    let ch = std.sync.Channel.new<std.bytes.Bytes>(1)
+    defer std.sync.Channel.release(ch)
+    let old = std.bytes.Bytes.from_vec(std.bytes.of_str("old.txt"))
+    let newer = std.bytes.Bytes.from_vec(std.bytes.of_str("newer.txt"))
+    preview_send_latest(ch, old)
+    preview_send_latest(ch, newer)
+    let got = ch.recv()?
+    assert std.bytes.eq(got.view_of(), b"newer.txt")
+}

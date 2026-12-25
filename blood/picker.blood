@@ -52,11 +52,25 @@ pub fn PickerState.checked(s: PickerState) -> [u64] { s.checked.view_of() }
 pub fn PickerState.accepted(s: PickerState) -> [std.bytes.Bytes] { s.accepted.view_of() }
 pub fn PickerState.status(s: PickerState) -> PickerStatus { s.status }
 
-/// Load at most the selected path's preview bounds. `Preview.update` deduplicates
-/// repeated reads of the same path.
-pub fn PickerState.refresh_preview(mut s: PickerState) needs { std.sys.Fs } {
+/// Apply an asynchronous preview only when it still belongs to the selected row.
+pub fn PickerState.apply_preview(mut s: PickerState, path: std.bytes.Bytes, text: str) {
     if !s.show_preview { return }
-    if s.selected_id() is .Some(id) { s.preview.update(s.paths.get(id)) }
+    if s.selected_id() is .Some(id) {
+        let current: [u8] = s.paths.get(id)
+        if std.bytes.eq(current, path.view_of()) { s.preview.set(path.view_of(), text) }
+    }
+}
+
+pub fn PickerState.selected_path(s: PickerState) -> Option<std.bytes.Bytes> {
+    if s.selected_id() is .Some(id) { .Some(std.bytes.Bytes.from_vec(s.paths.get(id).to_vec())) } else { .None }
+}
+
+pub fn PickerState.current_preview(s: PickerState) -> Option<str> {
+    if s.preview.text.len == 0 { return .None }
+    if s.selected_id() is .Some(id) && std.bytes.eq(s.preview.path.view_of(), s.paths.get(id)) {
+        return .Some(s.preview.text.clone())
+    }
+    .None
 }
 
 pub fn PickerState.selected_id(s: PickerState) -> Option<u64> {

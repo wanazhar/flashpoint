@@ -40,7 +40,7 @@ Also implemented:
 - Persistent path index with `--index`/`--refresh`, `--forget`, `--info`, `--no-index`, and `--index-local` (`FPT_INDEX_LOCAL`); automatically used by default-config search and the interactive picker when fresh.
 - `-0`/`--null`, `--json-lines`, `--no-cache`, `--help`, and `--version`.
 - Git status annotations from one raw-byte `git status --porcelain=v1 -z` subprocess per search (`M`, `S`, `MS`, `D`, `R`, `C`, `?`, `I`, `U`, `T`).
-- Interactive query editing, navigation, ranked results, stable multi-select IDs, help, bounded file previews, and raw-byte accept/cancel output.
+- Interactive query editing, navigation, ranked results, stable multi-select IDs, help, asynchronous bounded file previews, and raw-byte accept/cancel output.
 - Background ranking with newest-query coalescing, stale-result rejection, UI wakeups, and close-then-cancel worker shutdown.
 - Exit `0` on matches, `1` on no search matches, and `2` on usage or I/O errors. Broken output pipes exit successfully.
 

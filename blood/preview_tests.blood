@@ -4,13 +4,12 @@ test "preview loads bounded raw paths and sanitizes content" {
     provide { std.sys.MemFs } {
         let path = std.path.OsPath.from_bytes(b"raw-\xff.txt")
         std.sys.Fs.write_os(path, b"main\n\x1b[31mred\n")?
+        let text = load_preview_text(path.view_of())
+        assert text.contains("main")
+        assert !text.contains("\x1b")
         let p = Preview.new()
-        p.update(path.view_of())
-        assert p.text.contains("main")
-        assert !p.text.contains("\x1b")
-        let first: str = p.text.clone()
-        p.update(path.view_of())
-        assert p.text == first
+        p.set(path.view_of(), text)
+        assert p.text == text
     }
 }
 
@@ -19,11 +18,9 @@ test "preview caps lines and reports missing files" {
         let data = std.bytes.Bytes.new()
         for i in 0..450 { data.push_str("line\n") }
         std.sys.Fs.write("/many.txt", std.bytes.Bytes.into_vec(move data))?
-        let p = Preview.new()
-        p.update("/many.txt")
-        assert p.text.contains("…")
-        assert p.text.split("\n").len() <= 401
-        p.update("/missing.txt")
-        assert p.text == "[preview unavailable]"
+        let many = load_preview_text(b"/many.txt")
+        assert many.contains("…")
+        assert many.split("\n").len() <= 401
+        assert load_preview_text(b"/missing.txt") == "[preview unavailable]"
     }
 }
