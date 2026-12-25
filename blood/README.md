@@ -174,3 +174,8 @@ Regex execution uses iterative matching. Quantified patterns keep greedy
 suffix results per byte. Very long individual lines and patterns that can
 cross line boundaries can still require substantial memory. Overflowing
 decimal repeat counts are treated as unsatisfiable.
+
+Explicit `--changed`, `--status staged` and `--status deleted` searches
+also discover missing tracked paths under the search root. A staged
+deletion displays as `D` and matches all three. Plain searches and the
+picker continue to offer existing paths.

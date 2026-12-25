@@ -300,15 +300,15 @@ priv fn status_matches(status: GitStatus, filter: str) -> bool {
     if filter == "" { return true }
     if filter == "changed" { return !(status is GitStatus.None) && !(status is GitStatus.Ignored) }
     if filter == "modified" { return (status is GitStatus.Modified) || (status is GitStatus.ModifiedStaged) }
-    if filter == "staged" { return (status is GitStatus.Staged) || (status is GitStatus.ModifiedStaged) }
+    if filter == "staged" { return (status is GitStatus.StagedDeleted) || (status is GitStatus.Staged) || (status is GitStatus.ModifiedStaged) }
     if filter == "untracked" { return status is GitStatus.Untracked }
-    if filter == "deleted" { return status is GitStatus.Deleted }
+    if filter == "deleted" { return (status is GitStatus.StagedDeleted) || (status is GitStatus.Deleted) }
     if filter == "clean" { return status is GitStatus.None }
     false
 }
 
 priv fn git_status_boost(status: GitStatus) -> u64 {
-    if (status is GitStatus.Modified) || (status is GitStatus.ModifiedStaged) || (status is GitStatus.Staged) || (status is GitStatus.Deleted) || (status is GitStatus.TypeChange) { return 2000u64 }
+    if (status is GitStatus.Modified) || (status is GitStatus.ModifiedStaged) || (status is GitStatus.Staged) || (status is GitStatus.StagedDeleted) || (status is GitStatus.Deleted) || (status is GitStatus.TypeChange) { return 2000u64 }
     if (status is GitStatus.Untracked) || (status is GitStatus.Renamed) || (status is GitStatus.Copied) { return 1000u64 }
     0u64
 }
@@ -355,7 +355,8 @@ priv fn search_paths(opts: Options, query: str, mut out: std.bytes.Bytes) -> u8
     let frecency = FrecencyStore.load_for(opts.root)
     let all_statuses: Vec<GitStatus> = if opts.git_status || opts.status_filter.len > 0 {
         let all = all_path_bytes(paths)
-        git_annotations(opts.root, all.view_of())
+        let discover = opts.status_filter == "changed" || opts.status_filter == "staged" || opts.status_filter == "deleted"
+        annotate_git_paths(opts.root, all.view_of(), discover, opts.walk, mut paths)
     } else { [] }
     let mut_boosts: Vec<u64> = frecency.boosts(paths)
     if all_statuses.len() > 0 {

@@ -3,7 +3,7 @@ namespace fpt
 test "porcelain parser handles every annotation and raw paths" {
     let cases: Vec<(str, GitStatus)> = [
         (" M", .Modified), ("M ", .Staged), ("MM", .ModifiedStaged),
-        (" D", .Deleted), ("D ", .Staged), ("R ", .Renamed),
+        (" D", .Deleted), ("D ", .StagedDeleted), ("R ", .Renamed),
         ("C ", .Copied), ("??", .Untracked), ("!!", .Ignored),
         ("UU", .Unmerged), ("T ", .TypeChange), ("  ", .None),
     ]
@@ -147,7 +147,7 @@ test "native git annotations detect clean modified deleted and untracked files" 
         std.sys.Fs.write(std.path.join(git_dir, "index"), std.bytes.Bytes.into_vec(move empty_idx))?
         std.sys.Fs.remove(std.path.join(tmp.path(), "a.txt"))?
         let deleted = git_annotations(root, names.view_of())
-        assert deleted[0] is GitStatus.Deleted
+        assert deleted[0] is GitStatus.StagedDeleted
         // A brand-new index entry absent from HEAD is staged.
         let added = git_annotations(root, names.view_of())
         assert added[1] is GitStatus.Staged
