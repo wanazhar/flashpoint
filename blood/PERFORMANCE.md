@@ -174,3 +174,64 @@ single observation. Repeat the entire run for comparisons on a different host.
 | rank_1 | 16.33 | 16.70 |
 | rank_2 | 16.34 | 16.80 |
 | rank_3 | 16.30 | 16.39 |
+
+### Release follow-up
+
+[Ten rounds after the changes](../bench/results/workloads-43d809a.json)
+on the same host with the same build flags and fixture show the largest
+gains after file additions and removals. Every edit still requires checking
+file identities and publishing a complete snapshot if a Bloom record changes.
+Timings include process startup. Runs were separate on a shared host, so small
+differences can reflect load.
+
+| 10,003 files | Baseline ms | Updated ms |
+|---|---:|---:|
+| First search (one sample) | 155.43 | 87.27 |
+| Repeat | 17.07 | 18.18 |
+| Edit | 65.20 | 63.40 |
+| Add | 155.27 | 54.92 |
+| Delete | 153.28 | 63.56 |
+| Picker open | 3.43 | 4.07 |
+| First ranked query | 16.33 | 1.28 |
+
+### Scale and regression checks
+
+Run the following from the repository root on Linux with Python 3.11+,
+ripgrep, a release binary and a temporary filesystem supporting hard links.
+Use a stable tree and the same machine for both runs.
+
+```sh
+python3 bench/scale.py --blood blood/fpt --rounds 5 > /tmp/fpt-baseline.json
+# Rebuild the version under test, then compare against the saved run.
+python3 bench/scale.py --blood blood/fpt --rounds 5 --baseline /tmp/fpt-baseline.json --max-ratio 1.25 > /tmp/fpt-current.json
+```
+
+The default fixture creates 1.1 million directory entries in a disposable
+tree. Every package shares one small source inode among up to 500 filenames.
+This measures listing and picking. Use `--sizes 1000 10000` for a smaller
+run or `--sizes` alone to skip path fixtures. The harness validates listing
+counts and ranked PTY frames. It reports every sample, median and nearest-rank
+p95. A median above the configured ratio exits nonzero. One-shot listing and
+ripgrep reference times are excluded. CI runs a small correctness smoke test
+without timing limits.
+
+[Five rounds on the release build](../bench/results/scale-43d809a.json)
+measured the following medians in milliseconds. The initial listing builds
+the path index once before the picker measurements.
+
+| Paths | First list | Repeat list | Picker open | z | zz | zzz |
+|---|---:|---:|---:|---:|---:|---:|
+| 100,000 | 104.97 | 8.94 | 8.18 | 4.56 | 1.25 | 1.32 |
+| 1,000,000 | 1069.53 | 90.66 | 75.08 | 38.65 | 1.28 | 0.14 |
+
+The first query scans all candidates. The next two refine three and two
+hits respectively. Broad queries can cost more.
+
+For literal scanning, `--grep-root` defaults to `/usr/include`. Both tools
+use `--no-ignore -F` and fpt uses `--no-cache`, which together bypass result
+caching and content indexing. OS pages can be warm. Each run checks exit
+status and sorted output lines against ripgrep, alternating tool order after
+a warmup. In the ten-round [before](../bench/results/scan-before.json) and
+[after](../bench/results/scan-after.json) runs, fpt moved from 48.44 to
+46.18 ms for `main` and 48.17 to 47.85 ms for an absent string. Ripgrep
+measured 52.79 and 39.20 ms respectively in the latter run.
