@@ -1,101 +1,18 @@
 /// Minimal stdio MCP server backed by fpt's native walker, matcher, and regex engine.
 namespace fpt
 
-priv fn json_string_value(line: str, key: str, from: u64) -> Option<str> {
-    let needle: str = "\"${key}\""
-    let line_b = std.bytes.of_str(line)
-    let needle_b = std.bytes.of_str(needle)
-    let at: u64 = from
-    let pos: u64 = u64.MAX
-    while at + needle.len <= line.len {
-        let found = std.bytes.find_byte(line_b.view_of(), at, line.len, '"')
-        if found >= line.len { break }
-        if found + needle.len <= line.len && std.bytes.eq(line_b.view_of()[found..found + needle.len], needle_b.view_of()) {
-            pos = found
-            break
-        }
-        at = found + 1u64
-    }
-    if pos == u64.MAX { return .None }
-    let mut_j: u64 = pos + needle.len
-    while mut_j < line.len && (line.byte(mut_j) == ' ' || line.byte(mut_j) == ':' || line.byte(mut_j) == '\t') { mut_j += 1u64 }
-    if mut_j >= line.len || line.byte(mut_j) != '"' { return .None }
-    mut_j += 1u64
-    let out: str = ""
-    while mut_j < line.len {
-        let b: u8 = line.byte(mut_j)
-        if b == '"' { return .Some(out) }
-        if b == '\\' && mut_j + 1u64 < line.len {
-            mut_j += 1u64
-            let e: u8 = line.byte(mut_j)
-            if e == 'n' { out.push_byte('\n') }
-            else if e == 't' { out.push_byte('\t') }
-            else if e == 'r' { out.push_byte('\r') }
-            else { out.push_byte(e) }
-        } else {
-            out.push_byte(b)
-        }
-        mut_j += 1u64
-    }
-    .Some(out)
+priv fn mcp_string(args: std.json.Value, key: str) -> Option<str> {
+    let value: std.json.Value = args.get(key) ?? .Null
+    value.as_str()
 }
 
-priv fn json_u64_value(line: str, key: str, from: u64) -> Option<u64> {
-    let needle: str = "\"${key}\""
-    let line_b = std.bytes.of_str(line)
-    let needle_b = std.bytes.of_str(needle)
-    let at: u64 = from
-    let pos: u64 = u64.MAX
-    while at + needle.len <= line.len {
-        let found = std.bytes.find_byte(line_b.view_of(), at, line.len, '"')
-        if found >= line.len { break }
-        if found + needle.len <= line.len && std.bytes.eq(line_b.view_of()[found..found + needle.len], needle_b.view_of()) { pos = found; break }
-        at = found + 1u64
-    }
-    if pos == u64.MAX { return .None }
-    let mut_j: u64 = pos + needle.len
-    while mut_j < line.len && (line.byte(mut_j) == ' ' || line.byte(mut_j) == ':' || line.byte(mut_j) == '\t') { mut_j += 1u64 }
-    let num: u64 = 0u64
-    let found_digit: bool = false
-    while mut_j < line.len && line.byte(mut_j) >= '0' && line.byte(mut_j) <= '9' {
-        num = num * 10u64 + (line.byte(mut_j) - '0').to_u64()
-        found_digit = true
-        mut_j += 1u64
-    }
-    if found_digit { .Some(num) } else { .None }
+priv fn mcp_number(args: std.json.Value, key: str) -> Option<u64> {
+    let value: std.json.Value = args.get(key) ?? .Null
+    value.as_u64()
 }
 
-priv fn json_id(line: str) -> str {
-    let line_b = std.bytes.of_str(line)
-    let needle = std.bytes.of_str("\"id\"")
-    let at: u64 = 0u64
-    let pos: u64 = u64.MAX
-    while at + 4u64 <= line.len {
-        let found = std.bytes.find_byte(line_b.view_of(), at, line.len, '"')
-        if found >= line.len { break }
-        if found + 4u64 <= line.len && std.bytes.eq(line_b.view_of()[found..found + 4u64], needle.view_of()) { pos = found; break }
-        at = found + 1u64
-    }
-    if pos == u64.MAX { return "" }
-    let mut_j: u64 = pos + 4u64
-    while mut_j < line.len && (line.byte(mut_j) == ' ' || line.byte(mut_j) == ':' || line.byte(mut_j) == '\t') { mut_j += 1u64 }
-    if mut_j >= line.len { return "" }
-    let start: u64 = mut_j
-    if line.byte(mut_j) == '"' {
-        mut_j += 1u64
-        while mut_j < line.len {
-            if line.byte(mut_j) == '\\' { mut_j += 2u64; continue }
-            if line.byte(mut_j) == '"' { mut_j += 1u64; break }
-            mut_j += 1u64
-        }
-    } else {
-        while mut_j < line.len && line.byte(mut_j) != ',' && line.byte(mut_j) != '}' && line.byte(mut_j) != ' ' && line.byte(mut_j) != '\n' { mut_j += 1u64 }
-    }
-    line[start..mut_j]
-}
-
-priv fn read_stdin_line() -> Option<str> needs { std.os.Libc } {
-    let out: str = ""
+priv fn read_stdin_line() -> Option<std.bytes.Bytes> needs { std.os.Libc } {
+    let out = std.bytes.Bytes.new()
     let one: [u8; 1] = [0u8]
     let fd: std.os.Fd = std.os.from_raw(0)
     let failed: bool = false
@@ -104,10 +21,10 @@ priv fn read_stdin_line() -> Option<str> needs { std.os.Libc } {
         let .Ok(n) = read_res else { failed = true; break }
         if n == 0u64 { break }
         if one[0] == '\n' { break }
-        if one[0] != '\r' { out.push_byte(one[0]) }
+        out.push_byte(one[0])
     }
     let _ = std.os.into_raw(move fd)
-    if failed || out.len == 0u64 { return .None }
+    if failed || out.view_of().len == 0u64 { return .None }
     .Some(out)
 }
 
@@ -132,16 +49,16 @@ priv fn mcp_tool_result_cursor(text: str, next_cursor: str) -> str {
     out
 }
 
-priv fn mcp_find_files(o: Options, line: str) -> str needs { std.os.Libc, std.sys.Fs } {
-    let query: str = json_string_value(line, "query", 0u64) ?? ""
-    let root_s: str = json_string_value(line, "path", 0u64) ?? "."
-    let limit: u64 = json_u64_value(line, "limit", 0u64) ?? 20u64
+priv fn mcp_find_files(o: Options, args: std.json.Value) -> str needs { std.os.Libc, std.sys.Fs } {
+    let query: str = mcp_string(args, "query") ?? ""
+    let root_s: str = mcp_string(args, "path") ?? "."
+    let limit: u64 = mcp_number(args, "limit") ?? 20u64
     let root = std.bytes.Bytes.from_vec(std.bytes.of_str(root_s))
     let config = WalkConfig.new()
     let prefixed: bool = !std.bytes.eq(root.view_of(), b".")
     let paths: Paths = collect(root, config, prefixed)
     let hits = rank(paths, query)
-    let cursor_s: str = json_string_value(line, "cursor", 0u64) ?? ""
+    let cursor_s: str = mcp_string(args, "cursor") ?? ""
     let offset: u64 = cursor_s.parse_u64() ?? 0u64
     let out: str = ""
     let count: u64 = 0u64
@@ -158,16 +75,16 @@ priv fn mcp_find_files(o: Options, line: str) -> str needs { std.os.Libc, std.sy
     mcp_tool_result_cursor(out, next_cursor)
 }
 
-priv fn mcp_grep(o: Options, line: str) -> str needs { std.os.Libc, std.sys.Fs } {
-    let pattern: str = json_string_value(line, "pattern", 0u64) ?? {
-        json_string_value(line, "query", 0u64) ?? ""
+priv fn mcp_grep(o: Options, args: std.json.Value) -> str needs { std.os.Libc, std.sys.Fs } {
+    let pattern: str = mcp_string(args, "pattern") ?? {
+        mcp_string(args, "query") ?? ""
     }
-    let root_s: str = json_string_value(line, "path", 0u64) ?? "."
-    let mode: str = json_string_value(line, "mode", 0u64) ?? "literal"
-    let cursor_s: str = json_string_value(line, "cursor", 0u64) ?? ""
+    let root_s: str = mcp_string(args, "path") ?? "."
+    let mode: str = mcp_string(args, "mode") ?? "literal"
+    let cursor_s: str = mcp_string(args, "cursor") ?? ""
     let offset: u64 = cursor_s.parse_u64() ?? 0u64
-    let limit: u64 = json_u64_value(line, "limit", 0u64) ?? 100u64
-    let context: u64 = json_u64_value(line, "context", 0u64) ?? 0u64
+    let limit: u64 = mcp_number(args, "limit") ?? 100u64
+    let context: u64 = mcp_number(args, "context") ?? 0u64
     let root = std.bytes.Bytes.from_vec(std.bytes.of_str(root_s))
     let config = WalkConfig.new()
     let prefixed: bool = !std.bytes.eq(root.view_of(), b".")
@@ -230,15 +147,20 @@ priv fn mcp_grep(o: Options, line: str) -> str needs { std.os.Libc, std.sys.Fs }
 pub fn mcp_server(opts: Options, mut out: std.bytes.Bytes)
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc }
 {
-    let tools_schema: str = "{\"jsonrpc\":\"2.0\",\"id\":"
-    let result = ""
     loop {
         let maybe = read_stdin_line()
         if maybe is .None { break }
         let .Some(line) = maybe else { break }
-        let method: str = json_string_value(line, "method", 0u64) ?? ""
-        let id_raw: str = json_id(line)
-        let has_id: bool = id_raw.len > 0u64
+        let request = std.json.Value.parse_bytes(line.view_of()) catch {
+            std.json.Bad { .. } => {
+                let err = "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}\n"
+                let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(err).view_of()) catch { std.sys.IoError { .. } => break }
+                continue
+            }
+        }
+        let id = request.get("id") catch { std.NotFound { .. } => continue }
+        let id_raw = id.encode()
+        let method = mcp_string(request, "method") ?? ""
         if method == "initialize" {
             let response: str = "{\"jsonrpc\":\"2.0\",\"id\":${id_raw},\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"fpt\",\"version\":\"0.1.0\"}}}\n"
             let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(response).view_of()) catch { std.sys.IoError { .. } => break }
@@ -246,15 +168,17 @@ pub fn mcp_server(opts: Options, mut out: std.bytes.Bytes)
             let response: str = "{\"jsonrpc\":\"2.0\",\"id\":${id_raw},\"result\":{\"tools\":[{\"name\":\"find_files\",\"description\":\"Find files with fpt ranking\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"},\"cursor\":{\"type\":\"string\"}}}},{\"name\":\"grep\",\"description\":\"Search file contents\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"},\"context\":{\"type\":\"number\"},\"cursor\":{\"type\":\"string\"}}}}]}}\n"
             let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(response).view_of()) catch { std.sys.IoError { .. } => break }
         } else if method == "tools/call" {
-            let name: str = json_string_value(line, "name", 0u64) ?? ""
+            let params: std.json.Value = request.get("params") ?? .Null
+            let args: std.json.Value = params.get("arguments") ?? .Null
+            let name: str = mcp_string(params, "name") ?? ""
             let tool_text: str = if name == "find_files" {
-                mcp_find_files(opts, line)
+                mcp_find_files(opts, args)
             } else if name == "grep" {
-                mcp_grep(opts, line)
+                mcp_grep(opts, args)
             } else { mcp_tool_result("unknown tool") }
             let response: str = "{\"jsonrpc\":\"2.0\",\"id\":${id_raw},\"result\":${tool_text}}\n"
             let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(response).view_of()) catch { std.sys.IoError { .. } => break }
-        } else if method == "ping" && has_id {
+        } else if method == "ping" {
             let response: str = "{\"jsonrpc\":\"2.0\",\"id\":${id_raw},\"result\":{}}\n"
             let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(response).view_of()) catch { std.sys.IoError { .. } => break }
         }
