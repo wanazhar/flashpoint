@@ -264,6 +264,35 @@ priv fn cache_root(opts: Options) -> str needs { std.sys.Env } {
     std.path.join(base, "fpt/filter-v1")
 }
 
+priv fn search_paths(opts: Options, query: str, mut out: std.bytes.Bytes) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, walk.DarwinBulkSys }
+{
+    if can_use_path_cache(opts) {
+        if daemon_query(opts.root, query, daemon_cache_base()) is .Some(remote) {
+            let hits: Vec<fuzzy.Ranked> = Vec.with_capacity(remote.len())
+            for i in 0..remote.len() { hits.push(fuzzy.Ranked { index: i, score: 0 }) }
+            let found: bool = hits.len() > 0
+            let statuses: Vec<GitStatus> = if opts.git_status { git_annotations(opts.root, hit_paths(remote, hits.view_of())) } else { Vec.new() }
+            out.push_bytes(render_ranked(remote, hits.view_of(), statuses.view_of(), opts.json_lines, opts.null).view_of())
+            return if found { 0 } else { 1 }
+        }
+    }
+    let paths: Paths = if can_use_path_cache(opts) {
+        match load_index(opts.root, false, index_cache_base()) {
+            .Some(indexed) => indexed,
+            .None => collect(opts.root, opts.walk, false),
+        }
+    } else {
+        collect(opts.root, opts.walk, false)
+    }
+    let frecency = FrecencyStore.load_for(opts.root)
+    let hits = rank_boosted(paths, query, frecency.boosts(paths))
+    let found: bool = hits.len() > 0
+    let statuses: Vec<GitStatus> = if opts.git_status { git_annotations(opts.root, hit_paths(paths, hits.view_of())) } else { Vec.new() }
+    out.push_bytes(render_ranked(paths, hits.view_of(), statuses.view_of(), opts.json_lines, opts.null).view_of())
+    if found { 0 } else { 1 }
+}
+
 priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
     needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys }
     fails { Fault, std.sys.IoError }
@@ -318,7 +347,7 @@ priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
                     fail Fault.Usage { message: "fpt: ${std.text.from_utf8_lossy(opts.root.view_of())}: not a directory" }
                 }
             }
-            let paths: Paths = if !opts.no_index && opts.walk.is_default() {
+            let paths: Paths = if can_use_path_cache(opts) {
                 match load_index(opts.root, false, index_cache_base()) {
                     .Some(indexed) => indexed,
                     .None => collect(opts.root, opts.walk, false),
@@ -331,32 +360,7 @@ priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
             render_fuzzy(paths, hits.view_of(), mut out)
             if found { 0 } else { 1 }
         },
-        RunMode.Search { query } => {
-            let daemon_paths: Option<Paths> = if !opts.no_index && opts.walk.is_default() { daemon_query(opts.root, query, daemon_cache_base()) } else { .None }
-            if daemon_paths is .Some(remote) {
-                let hits: Vec<fuzzy.Ranked> = Vec.with_capacity(remote.len())
-                for i in 0..remote.len() { hits.push(fuzzy.Ranked { index: i, score: 0 }) }
-                let found: bool = hits.len() > 0
-                let statuses: Vec<GitStatus> = if opts.git_status { git_annotations(opts.root, hit_paths(remote, hits.view_of())) } else { Vec.new() }
-                out.push_bytes(render_ranked(remote, hits.view_of(), statuses.view_of(), opts.json_lines, opts.null).view_of())
-                if found { 0 } else { 1 }
-            } else {
-                let paths: Paths = if !opts.no_index && opts.walk.is_default() {
-                    match load_index(opts.root, false, index_cache_base()) {
-                        .Some(indexed) => indexed,
-                        .None => collect(opts.root, opts.walk, false),
-                    }
-                } else {
-                    collect(opts.root, opts.walk, false)
-                }
-                let frecency = FrecencyStore.load_for(opts.root)
-                let hits = rank_boosted(paths, query, frecency.boosts(paths))
-                let found: bool = hits.len() > 0
-                let statuses: Vec<GitStatus> = if opts.git_status { git_annotations(opts.root, hit_paths(paths, hits.view_of())) } else { Vec.new() }
-                out.push_bytes(render_ranked(paths, hits.view_of(), statuses.view_of(), opts.json_lines, opts.null).view_of())
-                if found { 0 } else { 1 }
-            }
-        },
+        RunMode.Search { query } => search_paths(opts, query, mut out),
         RunMode.Filter { query } => {
             if opts.stdin || !std.sys.Stdio.is_tty(0) {
                 let cache_dir = cache_root(opts)
@@ -381,12 +385,7 @@ priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
                     }
                 }
             } else {
-                let paths = collect(opts.root, opts.walk, false)
-                let hits = rank(paths, query)
-                let found: bool = hits.len() > 0
-                let statuses: Vec<GitStatus> = if opts.git_status { git_annotations(opts.root, hit_paths(paths, hits.view_of())) } else { Vec.new() }
-                out.push_bytes(render_ranked(paths, hits.view_of(), statuses.view_of(), opts.json_lines, opts.null).view_of())
-                if found { 0 } else { 1 }
+                search_paths(opts, query, mut out)
             }
         },
         RunMode.Empty => {

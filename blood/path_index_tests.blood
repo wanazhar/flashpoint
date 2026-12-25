@@ -4,6 +4,16 @@ priv fn index_raw(root: str) -> std.bytes.Bytes {
     std.bytes.Bytes.from_vec(std.bytes.of_str(root))
 }
 
+test "no-cache and no-index bypass path cache eligibility" {
+    let opts = Options {}
+    assert can_use_path_cache(opts)
+    opts.no_cache = true
+    assert !can_use_path_cache(opts)
+    opts.no_cache = false
+    opts.no_index = true
+    assert !can_use_path_cache(opts)
+}
+
 test "path index round trips and caches prefixed and relative separately" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, walk.DarwinBulkSys } {
         let tmp = std.r#test.TempDir.with_prefix("fpt-index")?

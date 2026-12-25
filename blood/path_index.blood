@@ -42,6 +42,12 @@ priv fn read_u64(data: [u8], at: u64) -> Option<u64> {
     .Some(std.bytes.load_u64_le(data, at))
 }
 
+/// Whether path queries may use the persistent index or resident daemon.
+/// `--no-index`, `--no-cache`, and any non-default walk or filter bypass both.
+pub fn can_use_path_cache(opts: Options) -> bool {
+    !opts.no_index && !opts.no_cache && opts.walk.is_default()
+}
+
 /// Cache file path for `root` and candidate prefix mode under `cache_base`.
 pub fn index_path(root: std.bytes.Bytes, prefixed: bool, cache_base: str) -> str needs { std.sys.Fs } {
     if cache_base.len == 0 { return "" }
