@@ -29,6 +29,7 @@ def run(binary, seed, cases, root):
     for _ in range(60):
         data.append("".join(rng.choices("aabbcx019 _ABC", k=rng.randrange(40))))
     (root / "input").write_text("\n".join(data) + "\n")
+    (root / "unicode").write_text("café\nпривет\n中文\n١٢٣\n123\n")
     env = dict(os.environ, XDG_CACHE_HOME=str(root / ".cache"))
     for i in range(cases):
         pattern = branch(rng)
@@ -56,6 +57,14 @@ def run(binary, seed, cases, root):
             actual = result([binary, "--grep", "--no-cache"])
             if expected != actual:
                 raise AssertionError((seed, "grouped", args, expected[0], actual[0],
+                                      expected[1][:200], actual[1][:200]))
+    for pattern in [r"\p{L}+", r"\p{N}+", r"^\p{L}+$"]:
+        for flags in [[], ["-o"], ["-n"]]:
+            args = [*flags, pattern, "unicode"]
+            expected = result(["rg", "--no-config"])
+            actual = result([binary, "--grep", "--no-cache"])
+            if expected != actual:
+                raise AssertionError((seed, "unicode", args, expected[0], actual[0],
                                       expected[1][:200], actual[1][:200]))
 
 
