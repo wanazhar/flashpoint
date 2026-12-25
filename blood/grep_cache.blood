@@ -1,7 +1,61 @@
 /// Validated repeated-search result cache for `--grep`.
 namespace fpt
 
-priv const GREP_CACHE_MAGIC: str = "FPGREP01"
+priv const GREP_CACHE_MAGIC: str = "FPGREP02"
+priv const GREP_ID_SCANNED: u8 = 0u8
+priv const GREP_ID_UNAVAILABLE: u8 = 1u8
+priv const GREP_ID_SIZE: u64 = 42u64
+
+struct GrepFileIdentity {
+    state: u8,
+    kind: u8,
+    dev: u64,
+    inode: u64,
+    len: u64,
+    mtime: u64,
+    ctime: u64,
+}
+
+priv fn file_kind_code(kind: std.sys.FileKind) -> u8 {
+    if kind is std.sys.FileKind.File { return 1u8 }
+    if kind is std.sys.FileKind.Dir { return 2u8 }
+    if kind is std.sys.FileKind.Symlink { return 3u8 }
+    0u8
+}
+
+priv fn stat_ctime_ns(raw: std.sys.CStat) -> u64 {
+    let t = std.sys.stat_ctime(raw)
+    (t.sec * 1_000_000_000i64 + t.nsec).to_u64()
+}
+
+priv fn scanned_file_identity(st: std.sys.Stat) -> GrepFileIdentity {
+    GrepFileIdentity {
+        state: GREP_ID_SCANNED,
+        kind: 1u8,
+        dev: st.dev,
+        inode: st.inode,
+        len: st.len,
+        mtime: st.modified.ns.to_u64(),
+        ctime: st.changed.ns.to_u64(),
+    }
+}
+
+priv fn unavailable_file_identity(path: [u8]) -> GrepFileIdentity needs { std.os.Libc } {
+    let raw = std.os.lstat_bytes(path) catch { std.os.Errno { .. } => return GrepFileIdentity {
+        state: GREP_ID_UNAVAILABLE, kind: 0u8, dev: 0u64, inode: 0u64,
+        len: 0u64, mtime: 0u64, ctime: 0u64,
+    } }
+    let st = std.sys.stat_meta(raw)
+    GrepFileIdentity {
+        state: GREP_ID_UNAVAILABLE,
+        kind: file_kind_code(st.kind),
+        dev: std.sys.stat_dev(raw),
+        inode: std.sys.stat_ino(raw),
+        len: st.len,
+        mtime: st.modified.ns.to_u64(),
+        ctime: stat_ctime_ns(raw),
+    }
+}
 
 pub fn grep_cache_base() -> str needs { std.sys.Env } {
     let base: str = match std.sys.Env.var("XDG_CACHE_HOME") {
@@ -57,7 +111,7 @@ priv fn grep_cache_lookup(path: str, root: std.bytes.Bytes, paths: Paths) -> Opt
     if path.len == 0 { return .None }
     let data: Vec<u8> = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return .None }
     let bytes: [u8] = data.view_of()
-    if bytes.len < 8 + 1 + 8 + 8 || !std.bytes.eq(bytes[0..8], b"FPGREP01") { return .None }
+    if bytes.len < 8 + 1 + 8 + 8 || !std.bytes.eq(bytes[0..8], b"FPGREP02") { return .None }
     let status: u8 = bytes[8]
     let at: u64 = 9u64
     let out_len: u64 = cache_read_u64(bytes, at) ?? return .None
@@ -70,12 +124,12 @@ priv fn grep_cache_lookup(path: str, root: std.bytes.Bytes, paths: Paths) -> Opt
     // Another query can rebuild the shared index while this result survives.
     // Compare the complete ordered candidate list, including non-matches.
     if file_count != paths.len() { return .None }
-    if status > 1u8 || file_count > (bytes.len - at) / 32u64 { return .None }
+    if status > 1u8 || file_count > (bytes.len - at) / (8u64 + GREP_ID_SIZE) { return .None }
     let offsets: Vec<u64> = Vec.with_capacity(file_count)
     for i in 0..file_count {
         let plen = cache_read_u64(bytes, at) ?? return .None
         at += 8u64
-        if plen > bytes.len - at || bytes.len - at - plen < 24u64 { return .None }
+        if plen > bytes.len - at || bytes.len - at - plen < GREP_ID_SIZE { return .None }
         let file = bytes[at..at + plen]
         if std.bytes.eq(root.view_of(), b".") {
             if !std.bytes.eq(file, paths.get(i)) { return .None }
@@ -84,7 +138,7 @@ priv fn grep_cache_lookup(path: str, root: std.bytes.Bytes, paths: Paths) -> Opt
             if !std.bytes.eq(file, expected.view_of()) { return .None }
         }
         offsets.push(at - 8u64)
-        at += plen + 24u64
+        at += plen + GREP_ID_SIZE
     }
     if at != bytes.len { return .None }
     let width = std.num.min(8u64, std.tasks.Tasks.width())
@@ -98,25 +152,50 @@ priv fn grep_cache_lookup(path: str, root: std.bytes.Bytes, paths: Paths) -> Opt
         })
         for valid in checks { if !valid { return .None } }
     } else if !identities_match(bytes, offsets.view_of()) { return .None }
+    cache_touch(path)
     .Some((std.bytes.Bytes.from_vec(output.to_vec()), status))
 }
 
 // Offsets come only from the bounds-checked pass above.
 priv fn identities_match(bytes: [u8], offsets: [u64]) -> bool needs { std.os.Libc } {
     for off in offsets {
-        let end = off + 8u64 + std.bytes.load_u64_le(bytes, off)
-        let raw = std.os.lstat_bytes(bytes[off + 8u64..end]) catch { std.os.Errno { .. } => return false }
+        let plen = std.bytes.load_u64_le(bytes, off)
+        let path_start = off + 8u64
+        let path_end = path_start + plen
+        let state = bytes[path_end]
+        let kind = bytes[path_end + 1u64]
+        let dev = std.bytes.load_u64_le(bytes, path_end + 2u64)
+        let inode = std.bytes.load_u64_le(bytes, path_end + 10u64)
+        let len = std.bytes.load_u64_le(bytes, path_end + 18u64)
+        let mtime = std.bytes.load_u64_le(bytes, path_end + 26u64)
+        let ctime = std.bytes.load_u64_le(bytes, path_end + 34u64)
+        if state != GREP_ID_SCANNED && state != GREP_ID_UNAVAILABLE { return false }
+        let raw = std.os.lstat_bytes(bytes[path_start..path_end]) catch {
+            std.os.Errno { .. } => return state == GREP_ID_UNAVAILABLE && kind == 0u8
+        }
         let st = std.sys.stat_meta(raw)
-        if !(st.kind is std.sys.FileKind.File)
-            || st.len != std.bytes.load_u64_le(bytes, end)
-            || st.modified.ns.to_u64() != std.bytes.load_u64_le(bytes, end + 8u64)
-            || st.inode != std.bytes.load_u64_le(bytes, end + 16u64) { return false }
+        if file_kind_code(st.kind) != kind
+            || std.sys.stat_dev(raw) != dev
+            || std.sys.stat_ino(raw) != inode
+            || st.len != len
+            || st.modified.ns.to_u64() != mtime
+            || stat_ctime_ns(raw) != ctime { return false }
+        if state == GREP_ID_SCANNED {
+            if !(st.kind is std.sys.FileKind.File) { return false }
+        } else if st.kind is std.sys.FileKind.File || st.kind is std.sys.FileKind.Symlink {
+            let fd = std.os.open_bytes(bytes[path_start..path_end], 0i32, 0u32) catch {
+                std.os.Errno { .. } => continue
+            }
+            std.os.close_quiet(move fd)
+            return false
+        }
     }
     true
 }
 
 // Save the identity observed before scanning. A later stat could pair old
-// output with a replacement file. Skip incomplete or failed reads entirely.
+// output with a replacement file. Unreadable entries carry a validated
+// unavailable marker so one bad path does not suppress the whole cache.
 priv fn grep_cache_store(path: str, files: [std.bytes.Bytes], mapped: [Vec<GrepFileResult>],
                          width: u64, status: u8, output: [u8])
     needs { std.sys.Env, std.sys.Fs }
@@ -135,9 +214,13 @@ priv fn grep_cache_store(path: str, files: [std.bytes.Bytes], mapped: [Vec<GrepF
         let p = files[i].view_of()
         append_u64(mut payload, p.len)
         payload.push_bytes(p)
-        append_u64(mut payload, identity.0)
-        append_u64(mut payload, identity.1)
-        append_u64(mut payload, identity.2)
+        payload.push_byte(identity.state)
+        payload.push_byte(identity.kind)
+        append_u64(mut payload, identity.dev)
+        append_u64(mut payload, identity.inode)
+        append_u64(mut payload, identity.len)
+        append_u64(mut payload, identity.mtime)
+        append_u64(mut payload, identity.ctime)
     }
     std.sys.Fs.write_atomic(path, payload.view_of()) ?? return
     cache_prune_env(base)

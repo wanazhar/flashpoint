@@ -49,6 +49,13 @@ def exercise(binary, tmp, seed, steps):
     replacement.replace(victim)
     check(binary, root, env, "absent")
     check(binary, root, env, "needle")
+    # Same inode, size, and restored mtime: ctime is the remaining invalidation signal.
+    inplace = files[3]
+    inplace_original = inplace.stat()
+    inplace.write_bytes(b"absent\n")
+    os.utime(inplace, ns=(inplace_original.st_atime_ns, inplace_original.st_mtime_ns))
+    check(binary, root, env, "needle")
+    check(binary, root, env, "absent")
     for step in range(steps):
         path = rng.choice(files)
         op = rng.choice(("write", "remove", "replace", "rename", "ignore", "truncate"))
@@ -94,6 +101,37 @@ def exercise(binary, tmp, seed, steps):
         list(pool.map(lambda pat: check(binary, root, env, pat), patterns * 4))
 
 
+def exercise_unreadable(binary, tmp):
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        return
+    root, cache = tmp / "unreadable", tmp / "unreadable-cache"
+    root.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FPT_")}
+    env.update(HOME=str(tmp), XDG_CACHE_HOME=str(cache))
+    (root / "a").write_bytes(b"needle\n")
+    locked = root / "locked"
+    locked.write_bytes(b"needle\n")
+    locked.chmod(0)
+    try:
+        result = subprocess.run(
+            [binary, "--grep", "needle", "."], cwd=root, env=env,
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
+        )
+        if result.returncode != 0 or sorted(result.stdout.splitlines()) != [b"a:needle"]:
+            raise AssertionError((result.returncode, result.stdout, result.stderr))
+        if not any((cache / "fpt/grep-v1").glob("*")):
+            raise AssertionError("unreadable file suppressed grep caching")
+        locked.chmod(0o644)
+        result = subprocess.run(
+            [binary, "--grep", "needle", "."], cwd=root, env=env,
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
+        )
+        if result.returncode != 0 or sorted(result.stdout.splitlines()) != [b"a:needle", b"locked:needle"]:
+            raise AssertionError((result.returncode, result.stdout, result.stderr))
+    finally:
+        locked.chmod(0o644)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--blood", type=Path, required=True)
@@ -102,4 +140,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
         exercise(args.blood.resolve(), Path(directory), args.seed, args.steps)
+        exercise_unreadable(args.blood.resolve(), Path(directory))
     print(f"PASS seed={args.seed} steps={args.steps}")

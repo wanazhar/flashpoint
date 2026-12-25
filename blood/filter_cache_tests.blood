@@ -161,6 +161,25 @@ test "cache directory stats and clear report entries" {
     }
 }
 
+test "cache touch keeps recently used entries during prune" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("fpt-cache-touch")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let cache = std.path.join(tmp.path(), "cache")
+        std.sys.Fs.make_dir_all(cache)?
+        let old = std.path.join(cache, "old")
+        let newer = std.path.join(cache, "newer")
+        std.sys.Fs.write_atomic(old, b"123456")?
+        std.sys.Fs.write_atomic(newer, b"123456")?
+        std.sys.Fs.set_times(old, std.sys.FileTime.Omit, std.sys.FileTime.At { value: std.time.Timestamp { ns: 1_000_000_000i64 } })?
+        std.sys.Fs.set_times(newer, std.sys.FileTime.Omit, std.sys.FileTime.At { value: std.time.Timestamp { ns: 2_000_000_000i64 } })?
+        cache_touch(old)
+        assert cache_dir_prune(cache, 6u64) == 1u64
+        assert std.sys.Fs.exists(old)?
+        assert !(std.sys.Fs.exists(newer)?)
+    }
+}
+
 test "cache directory prune removes entries under a byte cap" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/cache")?

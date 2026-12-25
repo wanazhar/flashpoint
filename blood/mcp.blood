@@ -137,7 +137,7 @@ priv fn mcp_grep(o: Options, args: std.json.Value) -> str needs { std.os.Libc, s
         let full = if prefixed { std.bytes.Bytes.from_vec(paths.get(i).to_vec()) } else { join_search_path(root.view_of(), paths.get(i)) }
         if snapshot is .Some(index) && index.find_index(paths.get(i)) is .Some(entry) {
             let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(full.view_of())) catch { std.sys.IoError { .. } => continue }
-            if index.entry_fresh(entry, st.len, st.modified.ns.to_u64(), st.inode)
+            if index.entry_fresh(entry, st.len, st.modified.ns.to_u64(), st.inode, st.changed.ns.to_u64())
                 && !index.entry_may_contain_literal(entry, pattern) { continue }
         }
         let data = std.sys.Fs.read_os(std.path.OsPath.from_bytes(full.view_of())) catch { std.sys.IoError { .. } => continue }
