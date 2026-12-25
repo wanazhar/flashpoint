@@ -28,6 +28,7 @@ tar -czf "$stage/$name.tar.gz" fpt README.md PERFORMANCE.md COMPATIBILITY.md CHA
   test "$(printf 'alpha\nbeta\n' | "$prefix/bin/fpt" --no-cache --filter beta)" = beta
   for shell in bash zsh fish; do
     file="$prefix/share/fpt/completions/fpt.$shell"
+    if [[ "${FPT_CHECK_SHELLS:-0}" == 1 ]]; then "$shell" -n "$file"; fi
     test -s "$file"
     "$prefix/bin/fpt" --completions "$shell" | cmp - "$file"
   done

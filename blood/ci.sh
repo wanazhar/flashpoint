@@ -5,7 +5,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 export BLOOD_PKG_ALLOW_LOCAL=1
 blood check
 blood test
-./release.sh
+FPT_CHECK_SHELLS=1 ./release.sh
 cd ..
 python3 bench/grep_diff.py --blood blood/fpt
 python3 bench/picker_pty.py --blood blood/fpt
