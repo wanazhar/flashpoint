@@ -1,0 +1,71 @@
+.TH FPT 1 "2026-12-25" "fpt 0.1.0" "User Commands"
+.SH NAME
+fpt \- dependency-free fuzzy file finder and content search
+.SH SYNOPSIS
+.B fpt
+[\fIPATTERN\fR]
+.br
+.B fpt --filter
+\fIPATTERN\fR
+.br
+.B fpt --list
+[\fIROOT\fR]
+.br
+.B fpt --grep
+[\fIOPTIONS\fR] \fIPATTERN\fR [\fIROOT\fR]
+.br
+.B fpt --fuzzy-grep
+\fIPATTERN\fR [\fIROOT\fR]
+.SH DESCRIPTION
+fpt searches files by fuzzy path matching or file contents. It follows ignore
+files, supports raw byte paths, persistent path and content indexes, warm
+result caches, and an interactive terminal picker.
+.SH OPTIONS
+.TP
+.B \-\-list, \-\-files
+List searchable files under a root.
+.TP
+.B \-\-filter PATTERN
+Filter candidates from standard input, or search the current tree on a TTY.
+.TP
+.B \-\-grep PATTERN
+Search file contents with common ripgrep-compatible flags.
+.TP
+.B \-\-fuzzy-grep PATTERN
+Run bounded fuzzy content search.
+.TP
+.B \-\-index, \-\-refresh
+Build path and content indexes for a root.
+.TP
+.B \-\-forget
+Remove indexes and result caches for a root.
+.TP
+.B \-\-info
+Show path index, filter cache, grep cache, and content index statistics.
+.TP
+.B \-\-serve
+Run the resident Unix-socket path-search daemon.
+.TP
+.B \-H, \-\-hidden
+Include hidden files.
+.TP
+.B \-I, \-\-no-ignore
+Do not read ignore files.
+.TP
+.B \-L, \-\-follow
+Follow symlinks without loops.
+.TP
+.B \-\-git-status
+Annotate results with native git status.
+.SH ENVIRONMENT
+.TP
+.B FPT_NO_CACHE=1
+Disable result caching.
+.TP
+.B FPT_INDEX_LOCAL=1
+Store indexes under ROOT/.ff.
+.TP
+.B XDG_CACHE_HOME
+Base directory for path, content, filter, and grep caches.
+.SH EXIT STATUS
+0 on matches, 1 on no matches, 2 on usage or I/O errors.
