@@ -11,10 +11,11 @@ priv fn grid_result_capacity(s: PickerState, rows: u64) -> u64 {
 }
 
 /// Paint one complete frame into `g`, with no declarative layout settling.
-pub fn picker_paint_grid(mut g: terminal.Grid, s: PickerState) {
+pub fn picker_paint_grid(mut g: terminal.Grid, mut s: PickerState) {
     let width: u64 = g.cols
     let rows: u64 = g.rows
     if width == 0 || rows == 0 { return }
+    s.view_rows = rows
     let plain = terminal.Style { fg: terminal.Color.Default, bg: terminal.Color.Default, attr: terminal.ATTR_NONE }
     let quiet = terminal.Style { fg: terminal.Color.Default, bg: terminal.Color.Default, attr: terminal.ATTR_DIM }
     let selected_style = terminal.Style { fg: terminal.Color.Default, bg: terminal.Color.Default, attr: terminal.ATTR_REVERSE }
@@ -24,7 +25,9 @@ pub fn picker_paint_grid(mut g: terminal.Grid, s: PickerState) {
     terminal.put_str_fit(mut g, 0, 1, width, "${s.hits().len}/${s.paths.len()} matches · ${s.checked().len} checked", quiet, .Right)
 
     let capacity = grid_result_capacity(s, rows)
+    s.view_capacity = capacity
     let start = if s.selected() >= capacity { s.selected() + 1 - capacity } else { 0 }
+    s.view_start = start
     let end = if start + capacity < s.hits().len { start + capacity } else { s.hits().len }
     if s.hits().len == 0 {
         terminal.put_str(mut g, 0, 2, "No matches", quiet)
@@ -45,10 +48,10 @@ pub fn picker_paint_grid(mut g: terminal.Grid, s: PickerState) {
             let line = match i {
                 0 => "Help",
                 1 => "Type to filter · Backspace deletes one scalar · Ctrl-U clears",
-                2 => "Up/Down or Ctrl-P/Ctrl-N move · Home/End jump",
-                3 => "Tab toggles multi-select · Enter accepts checked or selected paths",
-                4 => "Esc/Ctrl-C cancels without output",
-                _ => "F2/? toggles help · F3/p toggles preview",
+                2 => "Up/Down or j/k move · PgUp/PgDn · Home/End · BackTab",
+                3 => "Tab/Space toggles multi-select · Ctrl-A all · Ctrl-D clear",
+                4 => "Esc/Ctrl-C cancels · Ctrl-P preview · Enter accepts",
+                _ => "F2/? help · F3/Ctrl-P preview · mouse click/scroll", 
             }
             if next + i < rows { terminal.put_str_fit(mut g, 0, next + i, width, line, if i == 0 { bold } else { plain }, .Right) }
         }
@@ -63,5 +66,5 @@ pub fn picker_paint_grid(mut g: terminal.Grid, s: PickerState) {
             if at + 1 + i < rows { terminal.put_str_fit(mut g, 0, at + 1 + i, width, lines[i], plain, .Right) }
         }
     }
-    let _ = terminal.put_str_fit(mut g, 0, rows - 1, width, "Tab select · Enter accept · F2/? help · F3/p preview", quiet, .Right)
+    let _ = terminal.put_str_fit(mut g, 0, rows - 1, width, "Tab select · Enter accept · F2/? help · Ctrl-P preview", quiet, .Right)
 }

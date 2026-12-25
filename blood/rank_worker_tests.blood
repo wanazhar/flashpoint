@@ -27,14 +27,13 @@ test "prefix refinement matches a full scan" {
 
 test "picker applies only results for the current query" {
     let picker = PickerState.new(move picker_paths(["gamma", "beta"]))
-    let _ = picker.handle_key(picker_key('g'))
-    assert picker.query() == "g"
-    let _ = picker.handle_key(picker_key('a'))
-    assert picker.query() == "ga"
-    picker.apply_rank("g", [fuzzy.Ranked { index: 1, score: 1 }])
-    assert picker.hits().is_empty() == false
+    let _ = picker.handle_key(picker_key('b'))
+    assert picker.query() == "b"
+    let _ = picker.handle_key(picker_key('e'))
+    assert picker.query() == "be"
+    picker.apply_rank("b", [fuzzy.Ranked { index: 1, score: 1 }])
     assert picker.hits().len() == 2
-    picker.apply_rank("ga", [fuzzy.Ranked { index: 0, score: 2 }])
+    picker.apply_rank("be", [fuzzy.Ranked { index: 1, score: 2 }])
     assert picker.hits().len() == 1
-    assert picker.hits()[0].index == 0
+    assert picker.hits()[0].index == 1
 }

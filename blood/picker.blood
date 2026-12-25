@@ -20,6 +20,9 @@ pub struct PickerState {
     checked: Vec<u64>,
     pub show_preview: bool = false,
     pub show_help: bool = false,
+    view_start: u64 = 0,
+    view_rows: u64 = 24,
+    view_capacity: u64 = 10,
     preview: Preview = Preview.new(),
     accepted: Vec<std.bytes.Bytes>,
     status: PickerStatus = .Running,
@@ -90,6 +93,22 @@ priv fn PickerState.select_previous(mut s: PickerState) {
     if s.selected > 0 { s.selected -= 1 }
 }
 
+priv fn PickerState.select_delta(mut s: PickerState, delta: i64) {
+    if s.hits.len() == 0 { s.selected = 0; return }
+    let next: i64 = s.selected.to_i64() + delta
+    s.selected = if next < 0 { 0 } else if next.to_u64() >= s.hits.len() { s.hits.len() - 1 } else { next.to_u64() }
+}
+
+priv fn PickerState.check_all(mut s: PickerState) {
+    s.checked.clear()
+    for hit in s.hits { s.checked.push(hit.index) }
+}
+
+priv fn PickerState.toggle_and_next(mut s: PickerState) {
+    s.toggle_checked()
+    s.select_next()
+}
+
 priv fn PickerState.toggle_checked(mut s: PickerState) {
     let .Some(id) = s.selected_id() else { return }
     for i in 0..s.checked.len() {
@@ -156,20 +175,56 @@ pub fn PickerState.handle_key(mut s: PickerState, key: tui.KeyEvent) -> tui.Acti
         s.accept()
         return if s.status is PickerStatus.Accepted { .Quit } else { .Redraw }
     }
-    if picker_plain(key) && key.code == terminal.KEY_TAB {
-        s.toggle_checked()
+    if key.code == terminal.KEY_TAB && key.mods == terminal.MOD_SHIFT {
+        s.select_previous()
         return .Redraw
     }
-    if picker_plain(key) && (key.code == terminal.KEY_UP || key.code == terminal.KEY_DOWN) {
-        if key.code == terminal.KEY_UP { s.select_previous() } else { s.select_next() }
+    if picker_plain(key) && (key.code == terminal.KEY_TAB || key.code == ' ') {
+        s.toggle_and_next()
+        return .Redraw
+    }
+    if picker_plain(key) && key.code == terminal.KEY_UP {
+        s.select_previous()
+        return .Redraw
+    }
+    if picker_plain(key) && key.code == terminal.KEY_DOWN {
+        s.select_next()
+        return .Redraw
+    }
+    if picker_plain(key) && key.code == 'j' {
+        s.select_next()
+        return .Redraw
+    }
+    if picker_plain(key) && key.code == 'k' {
+        s.select_previous()
+        return .Redraw
+    }
+    if picker_plain(key) && key.code == 'g' {
+        s.selected = 0
+        return .Redraw
+    }
+    if picker_plain(key) && key.code == 'G' {
+        s.selected = if s.hits.len() == 0 { 0 } else { s.hits.len() - 1 }
+        return .Redraw
+    }
+    if picker_plain(key) && key.code == 'D' {
+        s.select_delta(10i64)
+        return .Redraw
+    }
+    if picker_plain(key) && key.code == 'U' {
+        s.select_delta(-10i64)
+        return .Redraw
+    }
+    if picker_plain(key) && key.code == terminal.KEY_PAGE_DOWN {
+        s.select_delta(10i64)
+        return .Redraw
+    }
+    if picker_plain(key) && key.code == terminal.KEY_PAGE_UP {
+        s.select_delta(-10i64)
         return .Redraw
     }
     if picker_ctrl(key, 'n') {
         s.select_next()
-        return .Redraw
-    }
-    if picker_ctrl(key, 'p') {
-        s.select_previous()
         return .Redraw
     }
     if picker_plain(key) && key.code == terminal.KEY_HOME {
@@ -193,6 +248,14 @@ pub fn PickerState.handle_key(mut s: PickerState, key: tui.KeyEvent) -> tui.Acti
         }
         return .Redraw
     }
+    if picker_ctrl(key, 'a') {
+        s.check_all()
+        return .Redraw
+    }
+    if picker_ctrl(key, 'd') {
+        s.checked.clear()
+        return .Redraw
+    }
     if picker_plain(key) && key.code == terminal.KEY_F1 + 1 {
         s.show_help = !s.show_help
         return .Redraw
@@ -205,12 +268,12 @@ pub fn PickerState.handle_key(mut s: PickerState, key: tui.KeyEvent) -> tui.Acti
         s.show_preview = !s.show_preview
         return .Redraw
     }
-    if picker_plain(key) && key.code == 'p' {
+    if picker_ctrl(key, 'p') {
         s.show_preview = !s.show_preview
         return .Redraw
     }
     let extra_mods = terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER | 16u8 | 32u8
-    if (key.mods & extra_mods) == 0 && picker_text_scalar(key.code) {
+    if (key.mods & extra_mods) == 0 && picker_text_scalar(key.code) && key.code != ' ' {
         std.text.push_scalar(mut s.query, key.code)
         return .Redraw
     }
@@ -221,6 +284,27 @@ pub fn PickerState.handle_key(mut s: PickerState, key: tui.KeyEvent) -> tui.Acti
 pub fn PickerState.handle_event(mut s: PickerState, event: terminal.Event) -> tui.Action {
     match event {
         terminal.Event.Key { code, mods, kind, .. } => s.handle_key(tui.KeyEvent { code, mods, kind }),
+        terminal.Event.Mouse { kind, button, row, .. } => {
+            if kind == terminal.MOUSE_SCROLL_DOWN {
+                s.select_delta(3i64)
+                return .Redraw
+            }
+            if kind == terminal.MOUSE_SCROLL_UP {
+                s.select_delta(-3i64)
+                return .Redraw
+            }
+            if kind == terminal.MOUSE_PRESS && button == 0 && row >= 2u32 {
+                let offset: u64 = (row - 2u32).to_u64()
+                if offset < s.view_capacity {
+                    let index: u64 = s.view_start + offset
+                    if index < s.hits.len() {
+                        s.selected = index
+                        return .Redraw
+                    }
+                }
+            }
+            .None
+        },
         _ => .None,
     }
 }

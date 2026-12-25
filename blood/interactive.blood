@@ -8,7 +8,7 @@ priv fn picker_flush(mut rt: tui.Runtime<RankMsg>, mut h: terminal.Host, mut s: 
 {
     s.refresh_preview()
     terminal.clear(mut rt.grid)
-    picker_paint_grid(mut rt.grid, s)
+    picker_paint_grid(mut rt.grid, mut s)
     let _ = rt.commit()
     let ok = rt.flush(mut h)
     if ok {
