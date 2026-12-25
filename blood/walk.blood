@@ -322,23 +322,26 @@ priv fn relative_under(base: [u8], target: [u8]) -> Option<std.bytes.Bytes> {
 
 priv fn ancestor_rules(base: [u8], rel: [u8]) -> Vec<IgnoreRule> needs { std.sys.Fs } {
     let base_str: str = std.text.from_utf8_lossy(base)
-    let excluded = load_rule_file(std.path.join(base_str, ".git/info/exclude"), b"", [])
-    let rules: Vec<IgnoreRule> = load_rules(base_str, b"", excluded)
+    let rules: Vec<IgnoreRule> = load_rule_file(std.path.join(base_str, ".git/info/exclude"), b"", [])
+    // The target directory's own ignore files are loaded by scan_dir.
+    if rel.len == 0u64 { return rules }
+    let inherited: Vec<IgnoreRule> = load_rules(base_str, b"", rules)
+    let mut_rules: Vec<IgnoreRule> = inherited
     let i: u64 = 0u64
     while i < rel.len {
         if rel[i] == '/' {
             let part: [u8] = rel[0..i]
             let abs_dir: std.bytes.Bytes = join_bytes(base, part)
-            rules = load_rules(std.text.from_utf8_lossy(abs_dir.view_of()), part, rules)
+            mut_rules = load_rules(std.text.from_utf8_lossy(abs_dir.view_of()), part, mut_rules)
         }
         i += 1u64
     }
-    rules
+    mut_rules
 }
 
 priv fn root_rules(root_str: str) -> Vec<IgnoreRule> needs { std.sys.Fs } {
-    let excluded = load_rule_file(std.path.join(root_str, ".git/info/exclude"), b"", [])
-    load_rules(root_str, b"", excluded)
+    // scan_dir loads the root's own .gitignore and .ignore files.
+    load_rule_file(std.path.join(root_str, ".git/info/exclude"), b"", [])
 }
 
 priv fn walk_root(root: std.bytes.Bytes, ignore_root: Option<std.bytes.Bytes>, hidden: bool, no_ignore: bool, max_depth: Option<u64>, mut out: Vec<RawEntry>) needs { std.sys.Fs, std.os.Libc } {

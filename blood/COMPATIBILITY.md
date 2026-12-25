@@ -5,7 +5,7 @@
 | Path listing / filtering / multi-select | Supported |
 | Raw POSIX path bytes | Supported end to end; native directory cursors preserve non-UTF-8 names where the filesystem permits them |
 | Hidden / ignore files | Local `.gitignore`, `.ignore`, and `.git/info/exclude`; anchored paths, negation, directory-only rules, leading `**/`, trailing `/**`, and `a/**/b` forms |
-| Path index | Memory-mapped snapshot with directory and ignore-file freshness stamps, shallow refresh for file changes across up to 32 directories, checks newly created root `.git/info/exclude` |
+| Path index | Memory-mapped FPTIDX02 snapshot whose directory and ignore-file stamps validate kind, device, inode, length, mtime, and ctime; shallow refresh for file changes across up to 32 directories; checks newly created root `.git/info/exclude` |
 | Content index | Trigram Bloom index, lazily built for literal search, validated per file by length, mtime and inode. FPTCTX07 replaces older records lazily and reuses unchanged Bloom filters. A bounded optional `.delta` stores edits and is removed by `--forget` |
 | Filter cache | Content/file-identity keyed; pre-read hit; `FPT_CACHE_MAX_BYTES` eviction with a 64 MiB default per result-cache directory |
 | Grep cache | Invocation-keyed; ordered path list checked against fresh index plus per-file length, mtime, and inode validation. Only complete scans are cached using pre-read identities. `FPT_CACHE_MAX_BYTES` eviction with a 64 MiB default per result-cache directory |

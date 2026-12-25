@@ -82,10 +82,13 @@ test "path index invalidates when an ignore file changes" {
         std.sys.Fs.write(std.path.join(root, "skip.log"), b"x")?
         let cache: str = cache_tmp.path()
         let raw: std.bytes.Bytes = index_raw(root)
+        let ignore_path = std.path.join(root, ".ignore")
         let built = build_index(raw, false, cache)
         assert built.len() == 1
         assert load_index(raw, false, cache) is .Some(_)
-        std.sys.Fs.write(std.path.join(root, ".ignore"), b"*.rs\n")?
+        let before = std.sys.Fs.stat_os(std.path.OsPath.from_str(ignore_path))?
+        std.sys.Fs.write(ignore_path, b"*.rs\n")?
+        std.sys.Fs.set_times(ignore_path, std.sys.FileTime.Omit, std.sys.FileTime.At { value: before.modified })?
         assert load_index(raw, false, cache) is .None
     }
 }

@@ -1,9 +1,19 @@
 /// Persistent path index with directory and ignore-file freshness stamps.
 namespace fpt
 
-priv const INDEX_MAGIC: str = "FPTIDX01"
+priv const INDEX_MAGIC: str = "FPTIDX02"
 priv const STAMP_DIR: u8 = 0u8
 priv const STAMP_FILE: u8 = 1u8
+
+struct IndexStamp {
+    kind: u8,
+    dev: u64,
+    inode: u64,
+    len: u64,
+    mtime: u64,
+    ctime: u64,
+    path: std.bytes.Bytes,
+}
 
 @derive(Copy)
 pub struct IndexInfo {
@@ -46,8 +56,23 @@ priv fn join_bytes2(a: [u8], b: [u8]) -> std.bytes.Bytes {
     out
 }
 
-priv fn add_stamp(mut stamps: Vec<(u8, u64, std.bytes.Bytes)>, kind: u8, path: [u8], mtime: i64) {
-    stamps.push((kind, mtime.to_u64(), std.bytes.Bytes.from_vec(path.to_vec())))
+priv fn add_stamp(mut stamps: Vec<IndexStamp>, kind: u8, path: [u8], st: std.sys.Stat) {
+    stamps.push(IndexStamp {
+        kind,
+        dev: st.dev,
+        inode: st.inode,
+        len: st.len,
+        mtime: st.modified.ns.to_u64(),
+        ctime: st.changed.ns.to_u64(),
+        path: std.bytes.Bytes.from_vec(path.to_vec()),
+    })
+}
+
+priv fn stamp_matches(st: std.sys.Stat, stamp: IndexStamp) -> bool {
+    let want_kind: std.sys.FileKind = if stamp.kind == STAMP_DIR { std.sys.FileKind.Dir } else { std.sys.FileKind.File }
+    st.kind == want_kind && st.dev == stamp.dev && st.inode == stamp.inode
+        && st.len == stamp.len && st.modified.ns.to_u64() == stamp.mtime
+        && st.changed.ns.to_u64() == stamp.ctime
 }
 
 priv fn read_u64(data: [u8], at: u64) -> Option<u64> {
@@ -93,12 +118,12 @@ pub fn build_index(root: std.bytes.Bytes, prefixed: bool, cache_base: str) -> Pa
         std.sys.IoError { .. } => return paths
     }
     if !(root_st.kind is std.sys.FileKind.Dir) { return paths }
-    let stamps: Vec<(u8, u64, std.bytes.Bytes)> = []
-    add_stamp(mut stamps, STAMP_DIR, root.view_of(), root_st.modified.ns)
+    let stamps: Vec<IndexStamp> = []
+    add_stamp(mut stamps, STAMP_DIR, root.view_of(), root_st)
     for suffix in [".gitignore", ".ignore", ".git/info/exclude"] {
         let ip: std.bytes.Bytes = join_bytes2(root.view_of(), suffix)
         let ist = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(ip.view_of())) catch { std.sys.IoError { .. } => continue }
-        if ist.kind is std.sys.FileKind.File { add_stamp(mut stamps, STAMP_FILE, ip.view_of(), ist.modified.ns) }
+        if ist.kind is std.sys.FileKind.File { add_stamp(mut stamps, STAMP_FILE, ip.view_of(), ist) }
     }
     let roots: Vec<std.bytes.Bytes> = [root.clone()]
     let opts = walk.RawOptions.new(roots)
@@ -111,26 +136,30 @@ pub fn build_index(root: std.bytes.Bytes, prefixed: bool, cache_base: str) -> Pa
         }
         if !(entry.kind is std.sys.FileKind.Dir) { continue }
         let dst = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(entry.path.view_of())) catch { std.sys.IoError { .. } => continue }
-        add_stamp(mut stamps, STAMP_DIR, entry.path.view_of(), dst.modified.ns)
+        add_stamp(mut stamps, STAMP_DIR, entry.path.view_of(), dst)
         for suffix in [".gitignore", ".ignore", ".git/info/exclude"] {
             let ip: std.bytes.Bytes = join_bytes2(entry.path.view_of(), suffix)
             let ist = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(ip.view_of())) catch { std.sys.IoError { .. } => continue }
-            if ist.kind is std.sys.FileKind.File { add_stamp(mut stamps, STAMP_FILE, ip.view_of(), ist.modified.ns) }
+            if ist.kind is std.sys.FileKind.File { add_stamp(mut stamps, STAMP_FILE, ip.view_of(), ist) }
         }
     }
     publish_index(cache_path, stamps.view_of(), paths)
     paths
 }
 
-priv fn publish_index(cache_path: str, stamps: [(u8, u64, std.bytes.Bytes)], paths: Paths) needs { std.sys.Fs } {
+priv fn publish_index(cache_path: str, stamps: [IndexStamp], paths: Paths) needs { std.sys.Fs } {
     let payload: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
     payload.push_str(INDEX_MAGIC)
     payload.push_u64_le(stamps.len)
-    for (kind, mtime, path) in stamps {
-        payload.push_byte(kind)
-        payload.push_u64_le(mtime)
-        payload.push_u64_le(path.len())
-        payload.push_bytes(path.view_of())
+    for stamp in stamps {
+        payload.push_byte(stamp.kind)
+        payload.push_u64_le(stamp.dev)
+        payload.push_u64_le(stamp.inode)
+        payload.push_u64_le(stamp.len)
+        payload.push_u64_le(stamp.mtime)
+        payload.push_u64_le(stamp.ctime)
+        payload.push_u64_le(stamp.path.len())
+        payload.push_bytes(stamp.path.view_of())
     }
     payload.push_u64_le(paths.len())
     for i in 0..paths.len() {
@@ -142,30 +171,38 @@ priv fn publish_index(cache_path: str, stamps: [(u8, u64, std.bytes.Bytes)], pat
 }
 
 struct PathSnapshot {
-    stamps: Vec<(u8, u64, std.bytes.Bytes)>,
+    stamps: Vec<IndexStamp>,
     paths: Paths,
 }
 
 priv fn parse_snapshot(bytes: [u8]) -> Option<PathSnapshot> {
-    if bytes.len < 16 || !std.bytes.eq(bytes[0..8], b"FPTIDX01") { return .None }
+    if bytes.len < 16 || !std.bytes.eq(bytes[0..8], b"FPTIDX02") { return .None }
     let at: u64 = 8
     let .Some(stamp_count) = read_u64(bytes, at) else { return .None }
     at += 8
-    if stamp_count == 0 || stamp_count > (bytes.len - at) / 17u64 { return .None }
-    let stamps: Vec<(u8, u64, std.bytes.Bytes)> = Vec.with_capacity(stamp_count)
+    if stamp_count == 0 || stamp_count > (bytes.len - at) / 49u64 { return .None }
+    let stamps: Vec<IndexStamp> = Vec.with_capacity(stamp_count)
     for _ in 0..stamp_count {
         if at >= bytes.len { return .None }
         let kind: u8 = bytes[at]
         if kind != STAMP_FILE && kind != STAMP_DIR { return .None }
         at += 1
+        let .Some(dev) = read_u64(bytes, at) else { return .None }
+        at += 8
+        let .Some(inode) = read_u64(bytes, at) else { return .None }
+        at += 8
+        let .Some(len) = read_u64(bytes, at) else { return .None }
+        at += 8
         let .Some(mtime) = read_u64(bytes, at) else { return .None }
+        at += 8
+        let .Some(ctime) = read_u64(bytes, at) else { return .None }
         at += 8
         let .Some(plen) = read_u64(bytes, at) else { return .None }
         at += 8
         if plen > bytes.len - at { return .None }
         let path: std.bytes.Bytes = std.bytes.Bytes.from_vec(bytes[at..at + plen].to_vec())
         at += plen
-        stamps.push((kind, mtime, path))
+        stamps.push(IndexStamp { kind, dev, inode, len, mtime, ctime, path })
     }
     let .Some(path_count) = read_u64(bytes, at) else { return .None }
     at += 8
@@ -177,7 +214,7 @@ priv fn parse_snapshot(bytes: [u8]) -> Option<PathSnapshot> {
         let _ = paths.push(bytes[at..at + plen])
         at += plen
     }
-    if at != bytes.len || stamps[0].0 != STAMP_DIR { return .None }
+    if at != bytes.len || stamps[0].kind != STAMP_DIR { return .None }
     .Some(PathSnapshot { stamps, paths })
 }
 
@@ -185,14 +222,12 @@ priv fn load_index_bytes(bytes: [u8]) -> Option<Paths> needs { std.sys.Fs } {
     let .Some(snapshot) = parse_snapshot(bytes) else { return .None }
     // .git is skipped by the walker. Creating info/exclude inside it does
     // not necessarily touch any stamped directory.
-    let exclude = join_bytes2(snapshot.stamps[0].2.view_of(), ".git/info/exclude")
+    let exclude = join_bytes2(snapshot.stamps[0].path.view_of(), ".git/info/exclude")
     let recorded: bool = false
-    for (kind, mtime, path) in snapshot.stamps {
-        if kind == STAMP_FILE && std.bytes.eq(path.view_of(), exclude.view_of()) { recorded = true }
-        let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(path.view_of())) catch { std.sys.IoError { .. } => return .None }
-        let want_kind: std.sys.FileKind = if kind == STAMP_DIR { std.sys.FileKind.Dir } else { std.sys.FileKind.File }
-        if st.kind != want_kind { return .None }
-        if st.modified.ns.to_u64() != mtime { return .None }
+    for stamp in snapshot.stamps {
+        if stamp.kind == STAMP_FILE && std.bytes.eq(stamp.path.view_of(), exclude.view_of()) { recorded = true }
+        let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(stamp.path.view_of())) catch { std.sys.IoError { .. } => return .None }
+        if !stamp_matches(st, stamp) { return .None }
     }
     if !recorded && (std.sys.Fs.exists_os(std.path.OsPath.from_bytes(exclude.view_of())) ?? true) { return .None }
     .Some(snapshot.paths)
