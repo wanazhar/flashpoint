@@ -10,7 +10,6 @@ priv struct GitObjectStore {
     git_dir: std.bytes.Bytes,
     pack_idxs: Vec<Vec<u8>>,
     pack_paths: Vec<std.bytes.Bytes>,
-    pack_data: Map<u64, Vec<u8>>,
     cache: Map<Vec<u8>, GitObject>,
 }
 
@@ -122,16 +121,16 @@ priv fn load_git_object_store(git_dir: std.bytes.Bytes) -> GitObjectStore needs 
         git_dir: git_dir.clone(),
         pack_idxs,
         pack_paths,
-        pack_data: Map.new(),
         cache: Map.new(),
     }
 }
 
-priv fn pack_data_for(mut store: GitObjectStore, pi: u64) -> Vec<u8> needs { std.sys.Fs } {
-    if store.pack_data.get_cloned(pi) is .Some(data) { return data }
-    let raw = std.sys.Fs.read_os(std.path.OsPath.from_bytes(store.pack_paths[pi].view_of())) catch { std.sys.IoError { .. } => return [] }
-    store.pack_data.insert(pi, raw.clone())
-    raw
+priv fn offset_key(pi: u64, offset: u64) -> Vec<u8> {
+    let key: Vec<u8> = Vec.with_capacity(19u64)
+    for b in b"ofs" { key.push(b) }
+    for i in 0..8u64 { key.push(((pi >> (i * 8u64)) & 255u64).to_u8()) }
+    for i in 0..8u64 { key.push(((offset >> (i * 8u64)) & 255u64).to_u8()) }
+    key
 }
 
 priv fn find_pack_offset(idx: [u8], sha: [u8; 20]) -> Option<u64> {
@@ -222,10 +221,9 @@ priv fn git_delta_apply(base: [u8], delta: [u8]) -> Option<Vec<u8>> {
     if out.len() == result_size { .Some(out) } else { .None }
 }
 
-priv fn read_pack_object(mut store: GitObjectStore, pi: u64, offset: u64, depth: u64) -> Option<GitObject> needs { std.sys.Fs } {
+priv fn read_pack_object(mut store: GitObjectStore, pi: u64, pack: [u8], offset: u64, depth: u64) -> Option<GitObject> needs { std.sys.Fs, std.os.Libc } {
     if depth > 64 { return .None }
-    let pack = pack_data_for(mut store, pi)
-    if offset < 12 || offset >= pack.len() || !bytes_starts_with(pack.view_of(), b"PACK") { return .None }
+    if offset < 12 || offset >= pack.len || !bytes_starts_with(pack, b"PACK") { return .None }
     let at: u64 = offset
     let b0: u8 = pack[at]
     let kind_num: u8 = (b0 >> 4u8) & 7u8
@@ -233,7 +231,7 @@ priv fn read_pack_object(mut store: GitObjectStore, pi: u64, offset: u64, depth:
     at += 1u64
     let shift: u64 = 4u64
     let byte: u8 = b0
-    while (byte & 0x80u8) != 0u8 && at < pack.len() {
+    while (byte & 0x80u8) != 0u8 && at < pack.len {
         let nb: u8 = pack[at]
         at += 1u64
         if shift >= 64 || (shift == 60 && nb > 15) { return .None }
@@ -244,12 +242,12 @@ priv fn read_pack_object(mut store: GitObjectStore, pi: u64, offset: u64, depth:
     let base_sha: [u8; 20] = [0u8; 20]
     let base_offset: u64 = 0u64
     if kind_num == 6u8 {
-        if at >= pack.len() { return .None }
+        if at >= pack.len { return .None }
         let c0: u8 = pack[at]
         at += 1u64
         let mut_off: u64 = (c0 & 0x7fu8).to_u64()
         let cc: u8 = c0
-        while (cc & 0x80u8) != 0u8 && at < pack.len() {
+        while (cc & 0x80u8) != 0u8 && at < pack.len {
             let c: u8 = pack[at]
             at += 1u64
             if mut_off >= (u64.MAX >> 7) { return .None }
@@ -259,20 +257,29 @@ priv fn read_pack_object(mut store: GitObjectStore, pi: u64, offset: u64, depth:
         if mut_off == 0 || mut_off > offset { return .None }
         base_offset = offset - mut_off
     } else if kind_num == 7u8 {
-        if at + 20u64 > pack.len() { return .None }
+        if at + 20u64 > pack.len { return .None }
         for j in 0..20u64 { base_sha[j] = pack[at + j] }
         at += 20u64
     }
-    if at + 2u64 > pack.len() { return .None }
+    if at + 2u64 > pack.len { return .None }
     let raw = try {
-        std.compress.deflate.inflate_consumed(pack[at + 2u64..pack.len()], std.compress.deflate.Options.default(), 32768u64)?.bytes
+        std.compress.deflate.inflate_consumed(pack[at + 2u64..pack.len], std.compress.deflate.Options.default(), 32768u64)?.bytes
     } catch {
         e => return .None,
     }
     if raw.len() != size { return .None }
     if kind_num == 6u8 || kind_num == 7u8 {
-        let base = if kind_num == 6u8 {
-            read_pack_object(mut store, pi, base_offset, depth + 1)
+        let base: Option<GitObject> = if kind_num == 6u8 {
+            let base_key = offset_key(pi, base_offset)
+            if store.cache.get_cloned(base_key.clone()) is .Some(found) {
+                .Some(found)
+            } else {
+                let resolved = read_pack_object(mut store, pi, pack, base_offset, depth + 1)
+                if resolved is .Some(value) {
+                    store.cache.insert(base_key, value.clone())
+                }
+                resolved
+            }
         } else {
             read_git_object(mut store, base_sha, depth + 1)
         }
@@ -284,7 +291,7 @@ priv fn read_pack_object(mut store: GitObjectStore, pi: u64, offset: u64, depth:
     .Some(GitObject { kind, data: raw })
 }
 
-priv fn read_git_object(mut store: GitObjectStore, sha: [u8; 20], depth: u64) -> Option<GitObject> needs { std.sys.Fs } {
+priv fn read_git_object(mut store: GitObjectStore, sha: [u8; 20], depth: u64) -> Option<GitObject> needs { std.sys.Fs, std.os.Libc } {
     let key = sha_key(sha)
     if store.cache.get_cloned(key.clone()) is .Some(found) { return .Some(found) }
     let hex = hex20(sha)
@@ -317,11 +324,18 @@ priv fn read_git_object(mut store: GitObjectStore, sha: [u8; 20], depth: u64) ->
     .Some(obj)
 }
 
-priv fn read_packed_object(mut store: GitObjectStore, sha: [u8; 20], depth: u64) -> Option<GitObject> needs { std.sys.Fs } {
+priv fn read_packed_object(mut store: GitObjectStore, sha: [u8; 20], depth: u64) -> Option<GitObject> needs { std.sys.Fs, std.os.Libc } {
     for pi in 0..store.pack_idxs.len() {
         let maybe_off = find_pack_offset(store.pack_idxs[pi].view_of(), sha)
         if maybe_off is .Some(off) {
-            let obj = read_pack_object(mut store, pi, off, depth)
+            let mapped: Option<std.ReadMap> = try {
+                Option.Some { value: std.os.mmap_ro_bytes(store.pack_paths[pi].view_of())? }
+            } catch {
+                std.os.Errno { .. } => Option.None {},
+            }
+            let .Some(map) = mapped else { continue }
+            let obj = read_pack_object(mut store, pi, map.view_of(), off, depth)
+            let _ = map.close() catch { std.os.Errno { .. } => () }
             if obj is .Some(value) {
                 store.cache.insert(sha_key(sha), value.clone())
             }
@@ -331,28 +345,7 @@ priv fn read_packed_object(mut store: GitObjectStore, sha: [u8; 20], depth: u64)
     .None
 }
 
-priv fn resolve_head_commit(mut store: GitObjectStore) -> Option<[u8; 20]> needs { std.sys.Fs } {
-    let head_path = join_git_path(store.git_dir.view_of(), b"HEAD")
-    let head = std.sys.Fs.read_os(std.path.OsPath.from_bytes(head_path.view_of())) catch { std.sys.IoError { .. } => return .None }
-    let line = head.view_of()
-    let mut_trim: u64 = line.len
-    while mut_trim > 0u64 && (line[mut_trim - 1u64] == '\n' || line[mut_trim - 1u64] == '\r') { mut_trim -= 1u64 }
-    let trimmed: [u8] = line[0..mut_trim]
-    if bytes_starts_with(trimmed, b"ref: ") {
-        let ref_name: [u8] = trimmed[5..trimmed.len]
-        let ref_path = std.bytes.Bytes.with_capacity(store.git_dir.len() + 1u64 + ref_name.len)
-        ref_path.push_bytes(store.git_dir.view_of())
-        ref_path.push_byte('/')
-        ref_path.push_bytes(ref_name)
-        let ref_text = std.sys.Fs.read_os(std.path.OsPath.from_bytes(ref_path.view_of())) catch { std.sys.IoError { .. } => return .None }
-        let parsed = parse_hex_sha(ref_text.view_of()[0..std.num.min(ref_text.len(), 40u64)])
-        let .Some(sha) = parsed else { return .None }
-        return .Some(sha)
-    }
-    parse_hex_sha(trimmed)
-}
-
-priv fn resolve_head_tree(mut store: GitObjectStore) -> Option<[u8; 20]> needs { std.sys.Fs } {
+priv fn resolve_head_tree(mut store: GitObjectStore) -> Option<[u8; 20]> needs { std.sys.Fs, std.os.Libc } {
     let head_path = join_git_path(store.git_dir.view_of(), b"HEAD")
     let head = std.sys.Fs.read_os(std.path.OsPath.from_bytes(head_path.view_of())) catch { std.sys.IoError { .. } => return .None }
     let line = head.view_of()
@@ -405,7 +398,7 @@ priv fn resolve_head_tree(mut store: GitObjectStore) -> Option<[u8; 20]> needs {
     resolve_head_tree_commit(mut store, commit_sha)
 }
 
-priv fn resolve_head_tree_commit(mut store: GitObjectStore, commit_sha: [u8; 20]) -> Option<[u8; 20]> needs { std.sys.Fs } {
+priv fn resolve_head_tree_commit(mut store: GitObjectStore, commit_sha: [u8; 20]) -> Option<[u8; 20]> needs { std.sys.Fs, std.os.Libc } {
     let commit = read_git_object(mut store, commit_sha, 0)
     let .Some(obj) = commit else { return .None }
     if obj.kind != 1u8 { return .None }
@@ -414,7 +407,7 @@ priv fn resolve_head_tree_commit(mut store: GitObjectStore, commit_sha: [u8; 20]
     parse_hex_sha(data[5..45u64])
 }
 
-priv fn build_head_tree(mut store: GitObjectStore, tree_sha: [u8; 20], prefix: std.bytes.Bytes, depth: u64, mut out: Map<Vec<u8>, GitTreeEntry>) needs { std.sys.Fs } {
+priv fn build_head_tree(mut store: GitObjectStore, tree_sha: [u8; 20], prefix: std.bytes.Bytes, depth: u64, mut out: Map<Vec<u8>, GitTreeEntry>) needs { std.sys.Fs, std.os.Libc } {
     if depth > 128 { return }
     let tree = read_git_object(mut store, tree_sha, 0)
     let .Some(obj) = tree else { return }
