@@ -25,7 +25,8 @@ test "content index builds validates and finds entries" {
         b_any.push_str(tmp.path())
         b_any.push_str("/a.txt")
         let .Some(ei) = index.find_index(b_any.view_of()) else { assert false; return }
-        assert index.entry_fresh(ei, 17u64, index.entry_mtime(ei))
+        assert index.entry_fresh(ei, 17u64, index.entry_mtime(ei), index.entry_inode(ei))
+        assert !index.entry_fresh(ei, 17u64, index.entry_mtime(ei), index.entry_inode(ei) ^ 1u64)
         let sparse_main: Vec<(u64, u64)> = []
         let bm = content_pattern_bloom("main")
         for w in 0..128u64 { if bm[w] != 0u64 { sparse_main.push((w, bm[w])) } }
