@@ -18,6 +18,7 @@ pub enum RunMode {
     List,
     Filter { query: str },
     Search { query: str },
+    FuzzyGrep { pattern: str },
     Completions { shell: str },
     Index,
     Forget,
@@ -42,6 +43,7 @@ priv struct Cli {
     @cli.Command(alias: "files", help: "list every searchable file under ROOT") list: bool,
     @cli.Command(value_name: "PATTERN", help: "filter candidates from stdin, or search the cwd on a TTY") filter: Option<str>,
     @cli.Command(value_name: "PATTERN", help: "search file contents with ripgrep-compatible options") grep: Option<str>,
+    @cli.Command(value_name: "PATTERN", help: "time-budgeted fuzzy content search") fuzzy_grep: Option<str>,
     @cli.Command(value_name: "SHELL", help: "print shell completions (bash, zsh, or fish)") completions: Option<str>,
     @cli.Command(help: "force filter mode to read candidates from stdin") stdin: bool,
     @cli.Command(help: "always walk instead of using an index (the only mode currently rewritten)") no_index: bool,
@@ -100,7 +102,7 @@ pub fn parse_args_bytes(raw_args: [std.bytes.Bytes]) -> Options fails { Fault } 
             .Error { .. } => Fault.Usage { message },
         },
     }
-    let mode_flags: u64 = (if c.list { 1 } else { 0 }) + (if c.filter.is_some() { 1 } else { 0 }) + (if c.completions.is_some() { 1 } else { 0 }) + (if c.index { 1 } else { 0 }) + (if c.forget { 1 } else { 0 }) + (if c.info { 1 } else { 0 })
+    let mode_flags: u64 = (if c.list { 1 } else { 0 }) + (if c.filter.is_some() { 1 } else { 0 }) + (if c.fuzzy_grep.is_some() { 1 } else { 0 }) + (if c.completions.is_some() { 1 } else { 0 }) + (if c.index { 1 } else { 0 }) + (if c.forget { 1 } else { 0 }) + (if c.info { 1 } else { 0 })
     if mode_flags > 1 {
         fail Fault.Usage { message: "fpt: choose only one mode (--list, --filter, --completions, --index, --forget, or --info)" }
     }
@@ -174,6 +176,10 @@ pub fn parse_args_bytes(raw_args: [std.bytes.Bytes]) -> Options fails { Fault } 
         }
     } else if c.filter is .Some(query) {
         o.mode = .Filter { query }
+    } else if c.fuzzy_grep is .Some(pattern) {
+        if pattern.len == 0 { fail Fault.Usage { message: "fpt: --fuzzy-grep requires a non-empty pattern" } }
+        o.mode = .FuzzyGrep { pattern }
+        if c.args.len() == 1 { o.root = std.bytes.Bytes.from_vec(c.args[0].path.view_of().to_vec()); o.root_given = true }
     } else if c.args.len() == 1 {
         o.mode = .Search { query: operand_text(c.args[0].clone())? }
     }
@@ -294,6 +300,28 @@ priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
                 out.push_str("missing\n")
             }
             0
+        },
+        RunMode.FuzzyGrep { pattern } => {
+            if opts.root_given {
+                let st = walk.raw_root_stat(opts.root.view_of()) catch {
+                    std.sys.IoError { .. } => fail Fault.Usage { message: "fpt: ${std.text.from_utf8_lossy(opts.root.view_of())}: not a directory" }
+                }
+                if !(st.kind is std.sys.FileKind.Dir) {
+                    fail Fault.Usage { message: "fpt: ${std.text.from_utf8_lossy(opts.root.view_of())}: not a directory" }
+                }
+            }
+            let paths: Paths = if !opts.no_index && opts.walk.is_default() {
+                match load_index(opts.root, false, index_cache_base()) {
+                    .Some(indexed) => indexed,
+                    .None => collect(opts.root, opts.walk, false),
+                }
+            } else {
+                collect(opts.root, opts.walk, false)
+            }
+            let hits = fuzzy_grep(opts.root, paths, pattern, FUZZY_GREP_BUDGET_NS, FUZZY_GREP_LIMIT)
+            let found: bool = hits.len() > 0
+            render_fuzzy(paths, hits.view_of(), mut out)
+            if found { 0 } else { 1 }
         },
         RunMode.Search { query } => {
             let paths: Paths = if !opts.no_index && opts.walk.is_default() {

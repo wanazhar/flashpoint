@@ -61,6 +61,6 @@ test "usage describes only implemented path modes" {
     assert help.contains("--filter")
     assert help.contains("--list")
     assert help.contains("--json-lines")
+    assert help.contains("--fuzzy-grep")
     assert !help.contains("--serve")
-    assert !help.contains("--fuzzy-grep")
 }

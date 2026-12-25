@@ -1,0 +1,22 @@
+namespace fpt
+
+test "fuzzy grep matches lines with raw output and deterministic order" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/a.txt", b"alpha main\nnothing\nmain beta\r\n")?
+        std.sys.Fs.write("/b.txt", b"mmmaaaiiinnn\n")?
+        std.sys.Fs.write("/bin.dat", b"main\x00hidden\n")?
+        let paths = Paths.new()
+        let _ = paths.push(b"a.txt")
+        let _ = paths.push(b"b.txt")
+        let _ = paths.push(b"bin.dat")
+        let root = std.bytes.Bytes.from_vec(std.bytes.of_str("/"))
+        let hits = fuzzy_grep(root, paths, "main", 1_000_000_000u64, 100u64)
+        assert hits.len() == 3
+        assert hits[0].file == 0 && hits[0].line == 1
+        assert hits[1].file == 0 && hits[1].line == 3
+        assert hits[2].file == 1 && hits[2].line == 1
+        let out = std.bytes.Bytes.new()
+        render_fuzzy(paths, hits.view_of(), mut out)
+        assert std.bytes.eq(out.view_of(), b"a.txt:1:alpha main\na.txt:3:main beta\nb.txt:1:mmmaaaiiinnn\n")
+    }
+}

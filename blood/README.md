@@ -20,6 +20,7 @@ fpt                        interactive picker on a TTY
 fpt PATTERN
 fpt --filter PATTERN
 fpt --grep [OPTIONS] PATTERN [ROOT]
+fpt --fuzzy-grep PATTERN [ROOT]
 fpt --list [ROOT]
 fpt --files [ROOT]
 fpt --stdin --filter PATTERN
@@ -33,6 +34,7 @@ Also implemented:
 - Nucleo-style query atoms: fuzzy, substring, prefix, suffix, exact, negation, and escaped markers.
 - Empty-query passthrough and source-dependent tie-breaking.
 - `-H`/`--hidden`, `-I`/`--no-ignore`, `-d`/`--max-depth`, `-t`/`--type` (`file`, `dir`, `symlink`, `executable`, `empty`), `-e`/`--extension`, `-E`/`--exclude`, `-g`/`--glob`, `--and-glob`, and `--no-glob`.
+- Time-budgeted fuzzy content search (`--fuzzy-grep`) with raw `path:line:text` output, binary skipping, and index-backed file candidates.
 - Persistent path index with `--index`/`--refresh`, `--forget`, `--info`, and `--no-index`; automatically used by default-config search and the interactive picker when fresh.
 - `-0`/`--null`, `--json-lines`, `--no-cache`, `--help`, and `--version`.
 - Git status annotations from one raw-byte `git status --porcelain=v1 -z` subprocess per search (`M`, `S`, `MS`, `D`, `R`, `C`, `?`, `I`, `U`, `T`).
@@ -74,13 +76,14 @@ Six accepted attempts landed: flat scanning, byte-search primitives, parallel ch
 
 ## Deferred subsystems
 
-The memory-mapped path index, content index, fuzzy grep, daemon, incremental query sessions, and symlink following have not been rewritten. Unsupported modes are rejected rather than advertised as working.
+The memory-mapped path index, content index, daemon, incremental query sessions, and symlink following have not been rewritten. Unsupported modes are rejected rather than advertised as working.
 
 ## Layout
 
 - `paths.blood`: raw byte arena and stable candidate IDs.
 - `matcher.blood`: query atom parsing and general fuzzy ranking.
 - `grep.blood`: raw-argument translation and `bgrep` library integration.
+- `fuzzy_grep.blood`: timed fuzzy line scanning and raw output.
 - `flat_filter.blood`: arena-free flat scanning, greedy ranking, and parallel chunks.
 - `filter_cache.blood`: content- and file-identity-addressed warm caching.
 - `globs.blood`: upfront glob syntax validation.

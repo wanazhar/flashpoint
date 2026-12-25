@@ -1,0 +1,95 @@
+/// Time-budgeted fuzzy content search over the default file set.
+namespace fpt
+
+pub const FUZZY_GREP_BUDGET_NS: u64 = 200_000_000u64
+pub const FUZZY_GREP_LIMIT: u64 = 1_000u64
+priv const FUZZY_GREP_MAX_FILE: u64 = 64_000_000u64
+
+pub struct FuzzyHit {
+    pub file: u64,
+    pub line: u64,
+    pub text: std.bytes.Bytes,
+}
+
+priv fn join_root(root: std.bytes.Bytes, rel: [u8]) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(root.len() + rel.len + 1)
+    out.push_bytes(root.view_of())
+    if root.len() > 0 && root.view_of()[root.len() - 1] != '/' { out.push_byte('/') }
+    out.push_bytes(rel)
+    out
+}
+
+priv fn line_end(data: [u8], at: u64, nl: u64) -> u64 {
+    if nl > at && data[nl - 1] == '\r' { nl - 1 } else { nl }
+}
+
+/// Scan candidates in order, bounded by `limit` and `budget_ns`. Results are
+/// sorted by file id then line number and carry the raw line bytes.
+pub fn fuzzy_grep(root: std.bytes.Bytes, paths: Paths, pattern: str, budget_ns: u64, limit: u64) -> Vec<FuzzyHit>
+    needs { std.sys.Fs }
+{
+    let hits: Vec<FuzzyHit> = []
+    if pattern.len == 0 || limit == 0 { return hits }
+    let started: u64 = std.perf.now_ns()
+    let m = fuzzy.Matcher.new(.Smart)
+    let file_id: u64 = 0
+    while file_id < paths.len() && hits.len() < limit {
+        if std.perf.now_ns() - started >= budget_ns { break }
+        let full: std.bytes.Bytes = join_root(root, paths.get(file_id))
+        let os_path = std.path.OsPath.from_bytes(full.view_of())
+        let st = std.sys.Fs.stat_follow_os(os_path.clone()) catch { std.sys.IoError { .. } => {
+            file_id += 1
+            continue
+        } }
+        if !(st.kind is std.sys.FileKind.File) || st.len > FUZZY_GREP_MAX_FILE {
+            file_id += 1
+            continue
+        }
+        let data = std.sys.Fs.read_os(os_path) catch { std.sys.IoError { .. } => {
+            file_id += 1
+            continue
+        } }
+        let raw: [u8] = data.view_of()
+        let probe_end: u64 = std.num.min(raw.len, 8_192u64)
+        if std.bytes.find_byte(raw, 0u64, probe_end, 0u8) < probe_end {
+            file_id += 1
+            continue
+        }
+        let start_at: u64 = if raw.len >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF { 3u64 } else { 0u64 }
+        let at: u64 = start_at
+        let line_no: u64 = 1u64
+        while at <= raw.len && hits.len() < limit {
+            if std.perf.now_ns() - started >= budget_ns { break }
+            let nl: u64 = std.bytes.find_byte(raw, at, raw.len, '\n')
+            let end: u64 = line_end(raw, at, nl)
+            if end >= at {
+                let line: [u8] = raw[at..end]
+                if m.score_only(pattern, line) is .Some(_) {
+                    hits.push(FuzzyHit { file: file_id, line: line_no, text: std.bytes.Bytes.from_vec(line.to_vec()) })
+                }
+            }
+            if nl >= raw.len { break }
+            at = nl + 1
+            line_no += 1
+        }
+        file_id += 1
+    }
+    hits.sort_unstable_by(|a: FuzzyHit, b: FuzzyHit| -> Ordering {
+        if a.file != b.file { return a.file.cmp(b.file) }
+        a.line.cmp(b.line)
+    })
+    if hits.len() > limit { hits.truncate(limit) }
+    hits
+}
+
+/// Render hits as raw `path:line:text\\n` records in the caller's buffer.
+pub fn render_fuzzy(paths: Paths, hits: [FuzzyHit], mut out: std.bytes.Bytes) {
+    for hit in hits {
+        out.push_bytes(paths.get(hit.file))
+        out.push_byte(':')
+        out.push_u64(hit.line)
+        out.push_byte(':')
+        out.push_bytes(hit.text.view_of())
+        out.push_byte('\n')
+    }
+}
