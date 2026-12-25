@@ -130,3 +130,12 @@ test "filters find candidates outside the global top K across shards" {
         }
     }
 }
+
+test "worker responses distinguish filters with the same fuzzy text" {
+    let picker = PickerState.new(move picker_paths(["a.txt", "b.rs"]))
+    picker.query = "*.rs"
+    picker.apply_rank("*.txt", [Ranked { index: 0, score: 0 }])
+    assert picker.hits().len() == 2
+    picker.apply_rank("*.rs", [Ranked { index: 1, score: 0 }])
+    assert picker.selected_id() == .Some(1u64)
+}
