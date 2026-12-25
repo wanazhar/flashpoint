@@ -9,11 +9,13 @@ priv fn ctrl_c_event(ev: terminal.Event) -> bool {
     false
 }
 
-priv fn drain_results(ch: std.sync.Channel<RankMsg>, mut state: PickerState, mut dirty: bool) {
+priv fn drain_results(ch: std.sync.Channel<RankMsg>, mut state: PickerState, mut dirty: bool, mut pending: bool) {
     let n: u64 = 0
     while n < 256 {
         match ch.try_recv() {
             .Ok(RankMsg.Ranked { query, hits }) => {
+                if query != state.query() { continue }
+                pending = false
                 state.apply_rank(query, move hits)
                 dirty = true
                 n += 1
@@ -78,6 +80,7 @@ pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
     let h = terminal.TerminalHost.open() catch { std.sys.IoError { .. } => return 2 }
     let grid: terminal.Grid = terminal.Grid.new(h.cols, h.rows)
     let dirty: bool = true
+    let pending: bool = false
     let quit: bool = false
     let result_ch = std.sync.Channel.new<RankMsg>(2)
     let command_ch = std.sync.Channel.new<str>(1)
@@ -95,7 +98,7 @@ pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
             preview_worker(preview_cmd, preview_res.sink(), waker)
         }
         while !quit {
-            drain_results(result_ch, mut state, mut dirty)
+            drain_results(result_ch, mut state, mut dirty, mut pending)
             drain_previews(preview_res, mut state, mut dirty)
             request_preview(state, preview_cmd, mut requested_preview)
             if dirty {
@@ -103,24 +106,27 @@ pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
                 h.draw(grid)
                 dirty = false
             }
-            let ready: i32 = poll_stdin(16i32)
+            // Worker messages do not interrupt stdin polling. Keep the idle cadence
+            // for previews, but check promptly while awaiting the current query.
+            let ready: i32 = poll_stdin(if pending { 1i32 } else { 16i32 })
             if ready > 0i32 {
                 let buf: [u8; 4096] = [0; 4096]
                 let n: u64 = std.os.read(fd, mut buf) catch { std.os.Errno { .. } => 0u64 }
                 if n == 0u64 { continue }
                 let events: Vec<terminal.Event> = Vec.with_capacity(16)
                 terminal.decode_input(buf[0..n], mut events)
+                let before_query: str = state.query()
                 for ev in events {
-                    let before_query: str = state.query()
                     let action = state.handle_event(ev)
-                    if state.query() != before_query {
-                        let query: str = state.query()
-                        rank_send_latest(command_ch, query)
-                        dirty = true
-                    }
                     if action is tui.Action.Quit { quit = true; break }
                     if action is tui.Action.Redraw { dirty = true }
                     if ctrl_c_event(ev) { quit = true; break }
+                }
+                // A paste or burst of keystrokes needs only one ranking pass.
+                if !quit && state.query() != before_query {
+                    rank_send_latest(command_ch, state.query())
+                    pending = true
+                    dirty = true
                 }
             }
         }
