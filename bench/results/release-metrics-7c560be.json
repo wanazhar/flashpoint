@@ -1,0 +1,52 @@
+{
+  "source_revision": "7c560be3ad2feadb1a7a9c8b0aa044ae5c7c7699",
+  "compiler": "blood 0.0.23 (#2104e071, store vintage #ce5d0f30)",
+  "host": "Linux 6.17.0-1018-oracle aarch64",
+  "logical_cpus": 2,
+  "load_average_before": [
+    "1.02",
+    "1.58",
+    "2.06"
+  ],
+  "load_average_after": [
+    "3.22",
+    "2.18",
+    "2.21"
+  ],
+  "build_args": [
+    "--release",
+    "--opt",
+    "3",
+    "--lto",
+    "thin",
+    "-o",
+    "fpt"
+  ],
+  "binary_bytes": 1517872,
+  "isolated_compiler_cache_allocated_bytes": 136781824,
+  "elapsed_seconds": {
+    "cold": 40.61,
+    "noop": 0.01,
+    "incremental": 3.32,
+    "restored": 1.82
+  },
+  "incremental_edit": "Change one error message in blood/main.blood",
+  "memory": {
+    "paths": 100000,
+    "root": "/usr/include",
+    "filter": {
+      "peak_rss_kib": 11360,
+      "heap_total_bytes": 11628909,
+      "peak_heap_bytes": 7749744,
+      "allocation_calls": 94,
+      "output_bytes": 1788890
+    },
+    "grep": {
+      "peak_rss_kib": 8864,
+      "heap_total_bytes": 27513060,
+      "peak_heap_bytes": 2213760,
+      "allocation_calls": 6529,
+      "output_bytes": 283609
+    }
+  }
+}
