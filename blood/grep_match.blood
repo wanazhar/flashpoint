@@ -173,6 +173,8 @@ priv struct NfaThread {
     start: u64,
 }
 
+priv const LOOK_WINDOW: u64 = 1024u64
+
 priv fn look_passes(re: Regex, inst: Inst, text: [u8], pos: u64) -> bool {
     if inst.tok >= re.subs.len() { return false }
     let sub = re.subs[inst.tok]
@@ -180,14 +182,25 @@ priv fn look_passes(re: Regex, inst: Inst, text: [u8], pos: u64) -> bool {
     let behind: bool = (inst.y & 2u64) != 0u64
     let found: bool = false
     if !behind {
-        let m = regex_find_nfa(sub, text, pos)
-        if m is .Some(pair) && pair.0 == pos { found = true }
+        let lim: u64 = std.num.min(text.len, pos + LOOK_WINDOW)
+        let window: [u8] = text[pos..lim]
+        let m = regex_find_nfa(sub, window, 0u64)
+        if m is .Some(pair) && pair.0 == 0u64 { found = true }
+    } else if sub.fixed_len >= 0i64 {
+        let flen: u64 = sub.fixed_len.to_u64()
+        if pos >= flen {
+            let start: u64 = pos - flen
+            let m = regex_find_nfa(sub, text, start)
+            if m is .Some(pair) && pair.0 == start && pair.1 == pos { found = true }
+        }
     } else {
-        let mut_s: u64 = 0u64
-        while mut_s <= pos {
-            let m = regex_find_nfa(sub, text, mut_s)
-            if m is .Some(pair) && pair.0 == mut_s && pair.1 == pos { found = true; break }
-            mut_s += 1u64
+        let lo: u64 = if pos > LOOK_WINDOW { pos - LOOK_WINDOW } else { 0u64 }
+        let window: [u8] = text[lo..pos]
+        let s: u64 = 0u64
+        while s <= window.len {
+            let m = regex_find_nfa(sub, window, s)
+            if m is .Some(pair) && pair.0 == s && pair.1 == window.len { found = true; break }
+            s += 1u64
         }
     }
     if neg { !found } else { found }

@@ -21,6 +21,10 @@ def verify(binary, root):
     check("a" * 12000 + ".", deep, deep)
     data = (b"nope\n" * 15000 + b"aaaab\n") * 3
     check("a+b", data, b"15001:aaaab\n30002:aaaab\n45003:aaaab\n", ["-n", "-o"])
+    check("(a+)\\1", b"a" * 1000 + b"\n", b"a" * 1000 + b"\n")
+    check("(?P<w>a+)\\k<w>", b"a" * 1000 + b"\n", b"a" * 1000 + b"\n")
+    check("(?<=a{20})b", b"a" * 20000 + b"b\n", b"a" * 20000 + b"b\n")
+    check("(?=a+b)a+", b"a" * 20000 + b"\n", b"")
 
 
 if __name__ == "__main__":
