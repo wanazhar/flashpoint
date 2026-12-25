@@ -7,6 +7,7 @@ def main():
     ap=argparse.ArgumentParser(); ap.add_argument('--blood', required=True, type=Path); a=ap.parse_args()
     with tempfile.TemporaryDirectory() as d:
         Path(d,'a.txt').write_text('needle\nother\nneedle\n')
+        Path(d, 'café.txt').write_text('café 🍵\n')
         reqs=[
             {'jsonrpc':'2.0','id':1,'method':'initialize','params':{}},
             {'jsonrpc':'2.0','id':2,'method':'tools/list'},
@@ -23,5 +24,16 @@ def main():
         assert 'a.txt:1: needle' in rows[3]['result']['content'][0]['text']
         assert rows[3]['result']['nextCursor'] == '1'
         assert 'a.txt:3: needle' in rows[4]['result']['content'][0]['text']
+        request = {'jsonrpc': '2.0', 'params': {
+            'name': 'grep', 'arguments': {'id': 12, 'path': d, 'pattern': 'café 🍵'}},
+            'id': 'é"🍵', 'method': 'tools/call'}
+        data = ''.join(json.dumps(request, ensure_ascii=escape) + '\n'
+                       for escape in (True, False)).encode()
+        output = subprocess.check_output([str(a.blood.resolve()), '--mcp'], input=data, timeout=10)
+        rows = [json.loads(line) for line in output.splitlines()]
+        assert len(rows) == 2
+        for row in rows:
+            assert row['id'] == request['id']
+            assert row['result']['content'][0]['text'].endswith('café.txt:1: café 🍵')
     print('PASS MCP initialize, tools/list, find_files, grep')
 if __name__=='__main__': main()
