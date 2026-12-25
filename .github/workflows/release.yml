@@ -47,7 +47,7 @@ jobs:
             target: linux-aarch64
           - runner: ubuntu-24.04
             target: linux-x86_64
-          - runner: macos-15
+          - runner: macos-latest
             target: macos-arm64
     runs-on: ${{ matrix.runner }}
     steps:
