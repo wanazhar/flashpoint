@@ -1,5 +1,18 @@
 namespace fpt
 
+test "fuzzy grep supports multi-term and normalized queries" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/multi.txt", b"alpha beta\nalpha only\ncaf\xe9 time\n")?
+        let paths = Paths.new()
+        let _ = paths.push(b"multi.txt")
+        let root = std.bytes.Bytes.from_vec(std.bytes.of_str("/"))
+        let hits = fuzzy_grep(root, paths, "alpha beta", 1_000_000_000u64, 100u64)
+        assert hits.len() == 1 && hits[0].line == 1
+        let cafe = fuzzy_grep(root, paths, "cafe", 1_000_000_000u64, 100u64)
+        assert cafe.len() == 1 && cafe[0].line == 3
+    }
+}
+
 test "fuzzy grep matches lines with raw output and deterministic order" {
     provide { std.sys.MemFs } {
         std.sys.Fs.write("/a.txt", b"alpha main\nnothing\nmain beta\r\n")?

@@ -31,10 +31,11 @@ Content search uses Blood's `bgrep` engine as a commit-pinned library. It suppor
 Also implemented:
 
 - Raw POSIX path bytes, including invalid UTF-8 and NUL bytes in stdin candidates.
+- Nucleo-compatible smart normalization for 453 accented and compatibility scalars; non-ASCII input uses the normalization-aware general matcher.
 - Nucleo-style query atoms: fuzzy, substring, prefix, suffix, exact, negation, and escaped markers.
 - Empty-query passthrough and source-dependent tie-breaking.
 - `-H`/`--hidden`, `-I`/`--no-ignore`, `-d`/`--max-depth`, `-t`/`--type` (`file`, `dir`, `symlink`, `executable`, `empty`), `-L`/`--follow` (loop-safe symlink following), `-e`/`--extension`, `-E`/`--exclude`, `-g`/`--glob`, `--iglob`/`--glob-case-insensitive`, `--and-glob`, and `--no-glob`.
-- Time-budgeted fuzzy content search (`--fuzzy-grep`) with raw `path:line:text` output, binary skipping, and index-backed file candidates.
+- Time-budgeted fuzzy content search (`--fuzzy-grep`) with multi-term, syntax-aware, normalization-aware scoring, raw `path:line:text` output, binary skipping, and index-backed file candidates.
 - Resident Unix-socket daemon (`--serve`) serving ranked paths from a shared in-memory index, with stale-index refresh and automatic client fallback.
 - Persistent path index with `--index`/`--refresh`, `--forget`, `--info`, `--no-index`, and `--index-local` (`FPT_INDEX_LOCAL`); automatically used by default-config search and the interactive picker when fresh.
 - `-0`/`--null`, `--json-lines`, `--no-cache`, `--help`, and `--version`.
@@ -49,7 +50,7 @@ Also implemented:
 
 Differential checks use release Rust at `target/release/fpt`. The permanent R1 harness is `bench/blood_race.py` in the repository root. It checks matching sets and exit codes, reports output-order differences separately, and benchmarks interleaved runs.
 
-The rewrite does not promise Nucleo-compatible scores or result order. Its general matcher uses Blood's fuzzy engine, whose scores differ for some case-folded queries. Nucleo Unicode normalization is not implemented, so non-ASCII matching can also differ. The current walker honors `.fdignore` but not `.rgignore`. Fast paths must preserve the matching set and exit status unless a deliberate semantic change is documented here.
+The rewrite does not promise Nucleo-compatible scores or result order. Its general matcher uses Blood's fuzzy engine, whose scores differ for some case-folded queries. Smart Latin normalization follows Nucleo's table; Rust's path prefilter currently rejects some accented matches that Blood now accepts. The current walker honors `.fdignore` but not `.rgignore`. Fast paths must preserve the matching set and exit status unless a deliberate semantic change is documented here.
 
 ## Measurements
 

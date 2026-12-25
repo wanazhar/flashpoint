@@ -98,6 +98,36 @@ priv fn compile_terms(query: str) -> (Vec<CompiledTerm>, bool) {
     (out, any_norm)
 }
 
+/// Compiled query reusable across many lines or candidates.
+pub struct CandidateQuery {
+    terms: Vec<CompiledTerm>,
+    any_norm: bool,
+}
+
+pub fn compile_candidate_query(query: str) -> CandidateQuery {
+    let (terms, any_norm) = compile_terms(query)
+    CandidateQuery { terms, any_norm }
+}
+
+pub fn score_candidate_query(query: CandidateQuery, mut m: fuzzy.Matcher, path: [u8]) -> Option<i64> {
+    let normalized: std.bytes.Bytes = std.bytes.Bytes.new()
+    let use_norm: bool = query.any_norm && !std.bytes.is_ascii(path)
+    if use_norm { normalized = normalize_bytes(path) }
+    let score: i64 = 0
+    for term in query.terms {
+        let candidate: [u8] = if term.normalize && use_norm { normalized.view_of() } else { path }
+        let hit: Option<i64> = score_term(mut m, term, candidate)
+        if term.negate {
+            if hit.is_some() { return .None }
+        } else if hit is .Some(value) {
+            score += value
+        } else {
+            return .None
+        }
+    }
+    .Some(score)
+}
+
 priv fn score_term(mut m: fuzzy.Matcher, term: CompiledTerm, path: [u8]) -> Option<i64> {
     if term.kind is AtomKind.Fuzzy { return m.score_only(term.text, path) }
     let anchor: fuzzy.Anchor = match term.kind {
