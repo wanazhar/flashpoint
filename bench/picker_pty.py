@@ -6,40 +6,35 @@ import os
 import pty
 import select
 import termios
-import shlex
 import subprocess
 import tempfile
 import time
 from pathlib import Path
 
 
-def command(blood, root, log):
-    return f"cd {shlex.quote(str(root))} && {shlex.quote(str(blood))}"
-
-
-def log_path(root, name):
-    return root.parent / f"{root.name}-{name}.log"
-
-
-def run_case(blood, root, log, payload, settle=0):
-    if settle:
-        proc = subprocess.Popen(["script", "-qec", command(blood, root, log), str(log)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        time.sleep(settle)
-        proc.stdin.write(payload)
-        proc.stdin.flush()
-        time.sleep(0.3)
-        proc.stdin.close()
-        code = proc.wait(timeout=30)
-        data = Path(log).read_bytes() if Path(log).exists() else proc.stdout.read() + proc.stderr.read()
-        Path(log).unlink(missing_ok=True)
-        return code, data
-    proc = subprocess.run(
-        ["script", "-qec", command(blood, root, log), str(log)],
-        input=payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
-    )
-    data = Path(log).read_bytes() if Path(log).exists() else proc.stdout + proc.stderr
-    Path(log).unlink(missing_ok=True)
-    return proc.returncode, data
+def run_case(blood, root, payload):
+    master, slave = pty.openpty()
+    termios.tcsetwinsize(slave, (30, 100))
+    proc = subprocess.Popen([blood], cwd=root, stdin=slave, stdout=slave, stderr=slave)
+    try:
+        data = b""
+        sent = False
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if select.select([master], [], [], 0.1)[0]:
+                data += os.read(master, 65536)
+                if not sent and b"2/2 matches" in data:
+                    os.write(master, payload)
+                    sent = True
+            elif proc.poll() is not None:
+                return proc.returncode, data
+        raise TimeoutError(data[-500:])
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        os.close(master)
+        os.close(slave)
 
 
 def check_git_refresh(blood):
@@ -96,22 +91,22 @@ def main():
         Path(root, "main.rs").write_text("fn main() {}\n")
         Path(root, "other.txt").write_text("other\n")
 
-        code, out = run_case(blood, root, log_path(root, "accept"), b"main\r")
+        code, out = run_case(blood, root, b"main\r")
         ok = code == 0 and b"\x1b[?1049lmain.rs\r\n" in out
         errors += int(not ok)
         print("PASS" if ok else "FAIL", "enter accepts after terminal restore", code)
 
-        code, out = run_case(blood, root, log_path(root, "multi"), b"\t\r")
+        code, out = run_case(blood, root, b"\t\r")
         ok = code == 0 and b"\x1b[?1049lmain.rs\r\n" in out
         errors += int(not ok)
         print("PASS" if ok else "FAIL", "multi-select accepts checked path", code)
 
-        code, out = run_case(blood, root, log_path(root, "escape"), b"\x1b", settle=1)
+        code, out = run_case(blood, root, b"\x1b")
         ok = code == 0 and b"\x1b[?1049lmain.rs\r\n" not in out
         errors += int(not ok)
         print("PASS" if ok else "FAIL", "escape cancels without accepted output", code)
 
-        code, out = run_case(blood, root, log_path(root, "ctrl-c"), b"\x03", settle=1)
+        code, out = run_case(blood, root, b"\x03")
         ok = b"\x1b[?1049lmain.rs\r\n" not in out
         errors += int(not ok)
         print("PASS" if ok else "FAIL", "ctrl-c leaves without accepted output", code)

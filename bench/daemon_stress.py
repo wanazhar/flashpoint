@@ -4,6 +4,7 @@
 import argparse
 import concurrent.futures
 import os
+import sys
 import socket
 import subprocess
 import tempfile
@@ -43,7 +44,7 @@ def run(binary, base, rounds):
     cache = base / "cache"
     env = {k: v for k, v in os.environ.items() if not k.startswith("FPT_")}
     env.update(XDG_CACHE_HOME=str(cache), HOME=str(base))
-    names = [f"item-{i}.rs".encode() for i in range(150)] + [b"item-\xff.rs"]
+    names = [f"item-{i}.rs".encode() for i in range(150)] + ["item-中.rs".encode() if sys.platform == "darwin" else b"item-\xff.rs"]
     for name in names:
         (root / os.fsdecode(name)).touch()
     with subprocess.Popen([binary, "--serve", "."], cwd=root, env=env,

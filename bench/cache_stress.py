@@ -4,6 +4,7 @@
 import argparse
 import concurrent.futures
 import os
+import sys
 import random
 import subprocess
 import tempfile
@@ -32,7 +33,7 @@ def exercise(binary, tmp, seed, steps):
     (root / "sub").mkdir(parents=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith("FPT_")}
     env.update(HOME=str(tmp), XDG_CACHE_HOME=str(cache))
-    files = [root / name for name in ("a", "b", "sub/a", "sub/b", os.fsdecode(b"sub/raw-\xff"))]
+    files = [root / name for name in ("a", "b", "sub/a", "sub/b", "sub/raw-中" if sys.platform == "darwin" else os.fsdecode(b"sub/raw-\xff"))]
     for path in files:
         path.write_bytes(b"needle\n")
     patterns = ("needle", "absent", "n[e]+dle")
