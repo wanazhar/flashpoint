@@ -375,6 +375,7 @@ priv fn regex_find_nfa_capture(re: Regex, text: [u8], from: u64) -> Option<(u64,
                 if next_opt is .Some(next_pos) { mut_next = next_pos }
             } else if inst.kind is InstKind.Backref {
                 let gid: u64 = inst.tok
+                if gid >= th.caps.len() / 2 { continue }
                 let lo_slot: u64 = gid * 2u64
                 if lo_slot + 1u64 < th.caps.len() {
                     let lo: u64 = th.caps[lo_slot]
