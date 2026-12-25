@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0
+
 - MCP decodes UTF-8 and escaped JSON strings, reports protocol errors and
   uses validated indexes for paginated file and content searches.
 - Picker filters apply before the result cap. Editing clears removed tokens,
@@ -11,7 +13,6 @@
 - Git record and regex expansion checks bound malformed input handling.
 - Shell history selection preserves commands. Release verification installs
   the extracted binary, manual and completions in an isolated prefix.
-
 - Native `.git/index` v2/v3 parser and worktree status annotations; removed the
   `git` subprocess dependency.
 - Lossless raw-byte traversal through direct `getdents64` parsing.
@@ -25,8 +26,6 @@
   and validated warm grep result cache.
 - Man page, compatibility matrix, release guide, install script, CI script and
   workflow, shell/editor integrations, and robustness tests.
-
-## 0.1.0
 
 - Pure Blood rewrite with zero external Blood package dependencies.
 - Native fuzzy matcher, normalization, walker, ignore rules, and glob filtering.

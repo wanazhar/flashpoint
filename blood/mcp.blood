@@ -226,7 +226,7 @@ priv fn mcp_response(opts: Options, line: [u8]) -> str needs { std.sys.Fs, std.o
     }
     let id_raw = id.encode()
     let result: str = if method == "initialize" {
-        "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"fpt\",\"version\":\"0.1.0\"}}"
+        "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"fpt\",\"version\":\"${VERSION_TRIPLE}\"}}"
     } else if method == "tools/list" {
         "{\"tools\":[{\"name\":\"find_files\",\"description\":\"Find files with fpt ranking\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\",\"minimum\":1},\"cursor\":{\"type\":\"string\"}}}},{\"name\":\"grep\",\"description\":\"Search file contents\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\",\"minimum\":1},\"context\":{\"type\":\"integer\",\"minimum\":0},\"cursor\":{\"type\":\"string\"}}}}]}"
     } else if method == "ping" {

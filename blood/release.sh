@@ -3,9 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 export PATH="$HOME/.blood/bin:$PATH"
+version=$(python3 version.py)
 BLOOD_PKG_ALLOW_LOCAL=1 blood build --release --opt 3 --lto thin -o fpt
-version=$(awk -F'"' '/^[[:space:]]*version:/ { print $2 }' package.blood)
-test -n "$version"
 test "$(./fpt --version)" = "fpt $version"
 os="$(uname -s | tr '[:upper:]' '[:lower:]')"
 arch="$(uname -m)"
