@@ -1,112 +1,120 @@
-# Rust vs Blood measurements
+# Performance measurements
 
-Local measurements on Linux aarch64, 2 vCPU, 11 GiB RAM. Rust is `target/release/fpt`; Blood is the Blood rewrite binary built with `--release --opt 3 --lto thin`.
+Host: Linux aarch64, 2 vCPU, shared machine (load is often >2, so absolute
+milliseconds drift between batches; compare ratios from the same batch).
+Binary: `blood/fpt`, built with `--release --opt 3 --lto thin`.
 
-Wall times are noisy under shared-host load. Ratios use runs from the same measurement batch.
+## Filter race — 1M paths
 
-## Warm R1 filter race
+Corpus: `bench/corpus/paths-1m.txt`, 1,000,000 paths, ~41 MiB.
 
-One million paths (`bench/corpus/paths-1m.txt`, 42,095,386 bytes). Repeated queries over an unchanged regular file use Blood's warm result cache. Five-run medians from `final-post-features.json`.
+### Warm result cache vs Rust Flashpoint
 
-| Query | Rust median | Blood median | Speedup |
-|---|---:|---:|---:|
-| `ini` | 317.106 ms | 21.373 ms | 14.837x |
-| `src/main` | 192.897 ms | 3.823 ms | 50.459x |
-| `kernel` | 226.012 ms | 8.636 ms | 26.170x |
-| **Geometric mean** | | | **26.958x** |
-
-Earlier five-run warm targets measured 24.211x, and an eleven-run confirmation measured 36.762x. The spread is host-load noise, not a code change.
-
-## Cold R1 filter race
-
-`FPT_NO_CACHE=1`, cache disabled. These timings include the write/streaming output cost.
+Harness: `bench/blood_race.py --rust target/release/fpt --blood blood/fpt
+--corpus bench/corpus/paths-1m.txt`.
 
 | Query | Rust median | Blood median | Speedup |
 |---|---:|---:|---:|
-| `ini` | 208.819 ms | 135.716 ms | 1.539x |
-| `src/main` | 127.175 ms | 86.867 ms | 1.464x |
-| `kernel` | 140.998 ms | 92.105 ms | 1.531x |
-| **Geometric mean** | | | **1.511x** |
+| `ini` | 213.940 ms | 16.266 ms | 13.152x |
+| `src/main` | 126.465 ms | 2.006 ms | 63.044x |
+| `kernel` | 167.838 ms | 6.405 ms | 26.205x |
+| **Geometric mean** | | | **27.905x** |
 
-## Peak memory and wall time
+Earlier batches measured 24.211x and 26.958x warm geomean depending on host
+load. The gain comes from flat scanning, parallel chunks, content- and
+file-identity third-party-none caching, and checking a regular-file cache entry
+before consuming stdin.
 
-Peak RSS reported by Hyperfine for the same command pairs.
+### Warm result cache vs fzf
 
-### Warm R1
+Harness: `bench/compete.py --corpus bench/corpus/paths-1m.txt`.
 
-| Query | Rust RSS | Blood RSS | Memory change | Rust mean | Blood mean |
-|---|---:|---:|---:|---:|---:|
-| `ini` | 93.8 MiB | 34.4 MiB | 2.7x less | 520.5 ms | 39.2 ms |
-| `src/main` | 93.8 MiB | 5.3 MiB | 17.8x less | 320.2 ms | 4.3 ms |
-| `kernel` | 93.8 MiB | 14.5 MiB | 6.5x less | 249.3 ms | 7.5 ms |
-
-Warm Blood memory scales with the cached result payload. Small result sets stay around 5 MiB. Rust keeps its path arena near 94 MiB regardless of result size.
-
-### Cold R1
-
-| Query | Rust RSS | Blood RSS | Memory change | Rust mean | Blood mean |
-|---|---:|---:|---:|---:|---:|
-| `ini` | 93.8 MiB | 95.7 MiB | +2.1% | 522.0 ms | 203.3 ms |
-| `src/main` | 93.8 MiB | 76.6 MiB | 18.3% less | 323.3 ms | 159.2 ms |
-| `kernel` | 93.8 MiB | 77.9 MiB | 17.0% less | 251.6 ms | 101.6 ms |
-
-### Secondary operations
-
-| Workload | Rust RSS | Blood RSS | Rust mean | Blood mean |
-|---|---:|---:|---:|---:|
-| `--list` on the Blood checkout | 5.7 MiB | 5.8 MiB | 49.7 ms | 27.9 ms |
-| Ordinary no-index search | 5.5 MiB | 5.2 MiB | 42.1 ms | 25.4 ms |
-
-## Path index and content search
-
-Persistent path index on the Blood checkout (7,397 paths):
-
-- Walking search: 12.2 ms
-- Indexed search: 4.0 ms
-- Gain: 3.1x
-
-Content search on the full Blood checkout (`getattrlistbulk`):
-
-| Engine | Time |
-|---|---:|
-| Blood cached | 16.3 ms |
-| Blood uncached | 75.8 ms |
-| `rg` 16.0.0 | 93.6 ms |
-
-Cached Blood content search is 4.7x faster than uncached Blood and 5.7x faster than `rg` in that run.
-
-## Project storage
-
-Disk usage after current debug/release builds.
-
-| Storage | Rust | Blood |
-|---|---:|---:|
-| Project build directory | 923 MiB (`target/`) | 855 MiB (`.blood/`) |
-| Debug/incremental artifacts | 743 MiB | Included in store |
-| Release artifacts | 180 MiB | 4.6 MiB binary |
-| Shared compiler/dependency cache | 934 MiB (`~/.cargo/registry`) | 1,135 MiB (`~/.cache/blood` + `~/.blood`) |
-| Total measured retained | 1,857 MiB | 1,990 MiB |
-
-Blood build breakdown: `.blood/store-main` 845 MiB, `.blood/pkgs` 9.6 MiB, package cache 929 MiB, compiler toolchain 231 MiB.
-
-## Final binary size
-
-| Binary | Bytes | Human |
-|---|---:|---:|
-| Rust `target/release/fpt` | 3,219,720 | 3.07 MiB |
-| Blood `blood/fpt` | 4,751,888 | 4.53 MiB |
-
-Blood is 1.48x larger. Both are stripped, dynamically linked ARM64 Linux executables.
-
-## Compile times
-
-Source and toolchain caches were warm. "Cold" means a fresh project build directory.
-
-| Build case | Rust | Blood | Difference |
+| Query | fzf `--filter` | fpt `--filter` | Speedup |
 |---|---:|---:|---:|
-| Cold release build | 234.9 s | 173.4 s | Blood 1.35x faster |
-| Single-file incremental build | 40.5 s | 1.6 s | Blood about 25x faster |
-| No-op rebuild | 0.19 s | 0.20 s | Equal |
-| Cold build output size | 180 MiB | 174 MiB | Blood 3% smaller |
+| `ini` | 759.3 ms | 15.8 ms | 48.0x |
+| `src/main` | 239.3 ms | 2.2 ms | 110.6x |
+| `kernel` | 411.7 ms | 7.0 ms | 58.6x |
+| **Geometric mean** | | | **67.8x** |
 
-Rust uses its Cargo release profile (fat LTO, one codegen unit, stripped). Blood used `--release --opt 3 --lto thin`.
+### Cold filter path (`FPT_NO_CACHE=1`)
+
+Measured against Rust in the earlier retained batch: **1.511x geomean**
+(`ini` 1.54x, `src/main` 1.46x, `kernel` 1.53x).
+
+Cold against fzf: fpt remained roughly **2.7x–3.2x faster** in direct file-input
+runs, but the warm cache is the primary advantage.
+
+## Content search
+
+### All-tools comparison — `/usr/include` (5,798 files, 79 MiB)
+
+Harness: `bench/all_tools.py`; raw record:
+[`bench/results/all-tools-2026-12-25.md`](../bench/results/all-tools-2026-12-25.md).
+
+Listing `--list /usr/include`:
+
+| Tool | Median | Relative |
+|---|---:|---:|
+| **fpt (warm path index)** | **3.284 ms** | 1.00x |
+| find | 10.393 ms | 3.16x slower |
+| rg --files | 13.259 ms | 4.04x slower |
+| fd | 19.724 ms | 6.01x slower |
+| tree | 42.900 ms | 13.06x slower |
+
+Content search `main`:
+
+| Tool | Median | Relative |
+|---|---:|---:|
+| **fpt `--no-cache` (indexed)** | **38.577 ms** | 1.41x faster than rg |
+| fpt warm result cache | 11.618 ms | 4.68x faster than rg |
+| rg 16.0.0 | 54.398 ms | 1.00x |
+| grep -r | 114.969 ms | 2.11x slower than rg |
+| ack | 739.967 ms | 13.6x slower than rg |
+
+All content tools returned the same 2,828 matching lines.
+
+Cold single-pass search without the content index is near parity with `rg`
+(around 0.7x–0.9x depending on query/host load); the indexed path is the
+relevant comparison for fpt's persistent index feature.
+
+### Warm grep result cache
+
+Harness: `bench/compete.py --grep-root /usr/include` with default caching.
+
+| Case | fpt | rg | Speedup |
+|---|---:|---:|---:|
+| `main` | 11.3 ms | 42.9 ms | 3.81x |
+| `-C 1 main` | 11.0 ms | 44.4 ms | 4.03x |
+| `-c main` | 10.6 ms | 49.4 ms | 4.65x |
+| `-e main -e cafe` | 10.7 ms | 51.2 ms | 4.79x |
+| `-i MAIN` | 10.3 ms | 61.0 ms | 5.90x |
+| `-l main` | 10.4 ms | 42.2 ms | 4.06x |
+| `-o m[a-z]+n` | 14.8 ms | 86.2 ms | 5.83x |
+| `-w main` | 10.6 ms | 45.4 ms | 4.30x |
+
+Cache validation checks path-index freshness and each cached file's length,
+mtime, and inode; edits force a fresh search.
+
+## Memory, binary, storage, compile
+
+Earlier retained measurement batch (before the pure-Blood refactor):
+
+- Warm R1 peak RSS: `ini` 34.4 MiB, `src/main` 5.3 MiB, `kernel` 14.5 MiB vs
+  Rust ~93.8 MiB; cold R1 RSS 76.6–95.7 MiB.
+- Binary size: Rust 3.07 MiB vs Blood 4.53 MiB (Blood 1.48x larger).
+- Project build storage: Rust `target/` 923 MiB vs Blood `.blood/` 855 MiB.
+- Compile times: cold release 234.9 s vs 173.4 s; single-file incremental
+  40.5 s vs 1.6 s; no-op 0.19 s vs 0.20 s.
+
+These storage/size/compile figures should be re-measured after future large
+changes; throughput tables above are the current benchmark gates.
+
+## Harnesses
+
+- `bench/blood_race.py` — interleaved R1 filter race vs Rust with matching-set
+  and exit-code verification.
+- `bench/compete.py` — fzf filter and ripgrep content-search comparison.
+- `bench/all_tools.py` — fd, find, tree, rg --files, rg, grep -r, ack, git
+  ls-files, git grep, broot startup.
+- `bench/grep_diff.py` — deterministic output checks against `rg`.
+- `bench/picker_pty.py` — PTY accept, multi-select, escape, Ctrl-C checks.
