@@ -24,10 +24,10 @@
 - Unescaped parentheses group subexpressions and scope alternation. Greedy
   `*`, `+`, `?`, exact `{n}`, bounded `{m,n}`, and open-ended `{m,}` repeats
   apply to atoms or parenthesized groups.
-- `\p{L}` recognizes ASCII letters and `\p{N}` recognizes ASCII digits.
-  Both also accept every byte at or above `0x80`. `\w` recognizes ASCII
-  letters, digits, underscores, and those same high bytes. `\b` and `-w`
-  use that word-byte rule. These tests do not decode Unicode code points.
+- `\p{L}` and `\p{N}` decode UTF-8 scalar values and use Unicode alphabetic
+  and numeric classes. Malformed UTF-8 bytes do not match them. `\w`, `\b`,
+  and `-w` remain byte-oriented and treat every byte at or above `0x80` as a
+  word byte.
 - No capture groups or PCRE2 features. Both `$0` and `$1` expand to the whole
   match.
 

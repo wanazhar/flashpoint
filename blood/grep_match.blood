@@ -58,13 +58,21 @@ priv fn match_one(tok: Tok, text: [u8], pos: u64, ignore_case: bool) -> Option<u
         TokKind.NonSpace => if pos < text.len && !is_space(text[pos]) { .Some(pos + 1) } else { .None },
         TokKind.UnicodeLetter => {
             if pos >= text.len { return .None }
-            let b: u8 = text[pos]
-            if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b >= 128u8 { .Some(pos + 1) } else { .None }
+            let decoded = try {
+                std.bytes.decode_utf8_at(text, pos)?
+            } catch {
+                std.Malformed { .. } => return .None,
+            }
+            if std.text.is_alphabetic(decoded.c) { .Some(pos + decoded.len) } else { .None }
         },
         TokKind.UnicodeDigit => {
             if pos >= text.len { return .None }
-            let b: u8 = text[pos]
-            if (b >= '0' && b <= '9') || b >= 128u8 { .Some(pos + 1) } else { .None }
+            let decoded = try {
+                std.bytes.decode_utf8_at(text, pos)?
+            } catch {
+                std.Malformed { .. } => return .None,
+            }
+            if std.text.is_alphanumeric(decoded.c) && !std.text.is_alphabetic(decoded.c) { .Some(pos + decoded.len) } else { .None }
         },
     }
 }
@@ -141,14 +149,15 @@ priv struct NfaThread {
     start: u64,
 }
 
-priv fn nfa_add_thread(mut list: Vec<NfaThread>, mut visited: Vec<u64>, gen: u64, re: Regex, pc: u64, start: u64, text: [u8], pos: u64) {
+priv fn nfa_add_thread(mut list: Vec<NfaThread>, mut visited: Vec<u64>, re: Regex, pc: u64, start: u64, text: [u8], pos: u64) {
     let stack: Vec<u64> = [pc]
+    let stamp: u64 = pos + 1u64
     while stack.len() > 0u64 {
         let cur: u64 = stack[stack.len() - 1u64]
         stack.truncate(stack.len() - 1u64)
         if cur >= re.prog.len() { continue }
-        if visited[cur] == gen { continue }
-        visited[cur] = gen
+        if visited[cur] == stamp { continue }
+        visited[cur] = stamp
         let inst = re.prog[cur]
         if inst.kind is InstKind.Jump {
             stack.push(inst.x)
@@ -168,17 +177,16 @@ priv fn regex_find_nfa(re: Regex, text: [u8], from: u64) -> Option<(u64, u64)> {
     let visited: Vec<u64> = Vec.with_capacity(re.prog.len())
     for _ in 0..re.prog.len() { visited.push(0u64) }
     let cur: Vec<NfaThread> = []
-    let next: Vec<NfaThread> = []
-    let gen: u64 = 0u64
+    let b1: Vec<NfaThread> = []
+    let b2: Vec<NfaThread> = []
+    let b3: Vec<NfaThread> = []
+    let b4: Vec<NfaThread> = []
     let matched: Option<(u64, u64)> = .None
     let p: u64 = from
     while p <= text.len {
-        gen += 1u64
         if matched is .None {
-            nfa_add_thread(mut cur, mut visited, gen, re, re.start, p, text, p)
+            nfa_add_thread(mut cur, mut visited, re, re.start, p, text, p)
         }
-        gen += 1u64
-        next.clear()
         let i: u64 = 0u64
         while i < cur.len() {
             let th = cur[i]
@@ -189,16 +197,25 @@ priv fn regex_find_nfa(re: Regex, text: [u8], from: u64) -> Option<(u64, u64)> {
                 break
             }
             if inst.kind is InstKind.Consume && p < text.len {
-                if match_one(re.tokens[inst.tok], text, p, re.ignore_case).is_some() {
-                    nfa_add_thread(mut next, mut visited, gen, re, inst.x, th.start, text, p + 1u64)
+                let next_opt = match_one(re.tokens[inst.tok], text, p, re.ignore_case)
+                if next_opt is .Some(next_pos) {
+                    let delta: u64 = next_pos - p
+                    if delta == 1u64 { nfa_add_thread(mut b1, mut visited, re, inst.x, th.start, text, next_pos) }
+                    else if delta == 2u64 { nfa_add_thread(mut b2, mut visited, re, inst.x, th.start, text, next_pos) }
+                    else if delta == 3u64 { nfa_add_thread(mut b3, mut visited, re, inst.x, th.start, text, next_pos) }
+                    else if delta == 4u64 { nfa_add_thread(mut b4, mut visited, re, inst.x, th.start, text, next_pos) }
                 }
             }
         }
-        if p == text.len { break }
-        std.mem.swap(mut cur, mut next)
+        let next_cur = b1
+        b1 = b2
+        b2 = b3
+        b3 = b4
+        b4 = Vec.new()
+        cur = next_cur
         p += 1u64
-        if cur.len() == 0u64 {
-            if matched is .Some(_) { break }
+        if matched is .Some(_) {
+            if cur.len() == 0u64 && b1.len() == 0u64 && b2.len() == 0u64 && b3.len() == 0u64 && b4.len() == 0u64 { break }
         }
     }
     matched

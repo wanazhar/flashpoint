@@ -385,7 +385,11 @@ priv fn needs_nfa(pattern: str) -> bool {
     let in_class: bool = false
     while i < pattern.len {
         let b: u8 = pattern.byte(i)
-        if b == '\\' && i + 1u64 < pattern.len { i += 2u64; continue }
+        if b == '\\' && i + 1u64 < pattern.len {
+            if pattern.byte(i + 1u64) == 'p' { return true }
+            i += 2u64
+            continue
+        }
         if in_class {
             if b == ']' { in_class = false }
             i += 1u64
