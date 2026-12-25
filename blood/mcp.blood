@@ -49,14 +49,36 @@ priv fn mcp_tool_result_cursor(text: str, next_cursor: str) -> str {
     out
 }
 
-priv fn mcp_find_files(o: Options, args: std.json.Value) -> str needs { std.os.Libc, std.sys.Fs } {
+priv fn mcp_use_index(o: Options) -> bool needs { std.sys.Env } {
+    can_use_path_cache(o) && !std.sys.Env.var("FPT_NO_CACHE").is_some()
+}
+
+priv fn mcp_paths(o: Options, root: std.bytes.Bytes, prefixed: bool) -> Paths
+    needs { std.os.Libc, std.sys.Fs, std.sys.Env }
+{
+    if mcp_use_index(o) {
+        let local = o.index_local || (std.sys.Env.var("FPT_INDEX_LOCAL") ?? "0") != "0"
+        let base = if local { std.path.join(std.text.from_utf8_lossy(root.view_of()), ".ff") } else { index_cache_base() }
+        if load_index(root, false, base) is .Some(paths) {
+            if !prefixed { return paths }
+            let result = Paths.new()
+            for i in 0..paths.len() {
+                let full = join_search_path(root.view_of(), paths.get(i))
+                let _ = result.push(full.view_of())
+            }
+            return result
+        }
+    }
+    collect(root, WalkConfig.new(), prefixed)
+}
+
+priv fn mcp_find_files(o: Options, args: std.json.Value) -> str needs { std.os.Libc, std.sys.Fs, std.sys.Env } {
     let query: str = mcp_string(args, "query") ?? ""
     let root_s: str = mcp_string(args, "path") ?? "."
     let limit: u64 = mcp_number(args, "limit") ?? 20u64
     let root = std.bytes.Bytes.from_vec(std.bytes.of_str(root_s))
-    let config = WalkConfig.new()
     let prefixed: bool = !std.bytes.eq(root.view_of(), b".")
-    let paths: Paths = collect(root, config, prefixed)
+    let paths: Paths = mcp_paths(o, root, prefixed)
     let hits = rank(paths, query)
     let cursor_s: str = mcp_string(args, "cursor") ?? ""
     let offset: u64 = cursor_s.parse_u64() ?? 0u64
@@ -75,7 +97,7 @@ priv fn mcp_find_files(o: Options, args: std.json.Value) -> str needs { std.os.L
     mcp_tool_result_cursor(out, next_cursor)
 }
 
-priv fn mcp_grep(o: Options, args: std.json.Value) -> str needs { std.os.Libc, std.sys.Fs } {
+priv fn mcp_grep(o: Options, args: std.json.Value) -> str needs { std.os.Libc, std.sys.Fs, std.sys.Env } {
     let pattern: str = mcp_string(args, "pattern") ?? {
         mcp_string(args, "query") ?? ""
     }
@@ -86,11 +108,13 @@ priv fn mcp_grep(o: Options, args: std.json.Value) -> str needs { std.os.Libc, s
     let limit: u64 = mcp_number(args, "limit") ?? 100u64
     let context: u64 = mcp_number(args, "context") ?? 0u64
     let root = std.bytes.Bytes.from_vec(std.bytes.of_str(root_s))
-    let config = WalkConfig.new()
     let prefixed: bool = !std.bytes.eq(root.view_of(), b".")
-    let paths: Paths = collect(root, config, prefixed)
+    let paths: Paths = mcp_paths(o, root, prefixed)
     let regex_mode: bool = mode == "regex"
-    let re = parse_regex(pattern, false)
+    let re = parse_regex(if regex_mode { pattern } else { "" }, false)
+    let snapshot: Option<ContentIndex> = if !regex_mode && pattern.len >= 3 && mcp_use_index(o) {
+        read_content_snapshot(root)
+    } else { .None }
     let out: str = ""
     let matches_emitted: u64 = 0u64
     let match_index: u64 = 0u64
@@ -99,6 +123,11 @@ priv fn mcp_grep(o: Options, args: std.json.Value) -> str needs { std.os.Libc, s
     for i in 0..paths.len() {
         if stop { break }
         let full = if prefixed { std.bytes.Bytes.from_vec(paths.get(i).to_vec()) } else { join_search_path(root.view_of(), paths.get(i)) }
+        if snapshot is .Some(index) && index.find_index(paths.get(i)) is .Some(entry) {
+            let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(full.view_of())) catch { std.sys.IoError { .. } => continue }
+            if index.entry_fresh(entry, st.len, st.modified.ns.to_u64(), st.inode)
+                && !index.entry_may_contain_literal(entry, pattern) { continue }
+        }
         let data = std.sys.Fs.read_os(std.path.OsPath.from_bytes(full.view_of())) catch { std.sys.IoError { .. } => continue }
         if file_has_nul(data.view_of()) { continue }
         let raw: [u8] = data.view_of()
