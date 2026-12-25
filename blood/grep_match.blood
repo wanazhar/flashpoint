@@ -274,7 +274,39 @@ priv fn verify_literal_at(text: [u8], lit: str, pos: u64, ci: bool) -> bool {
     true
 }
 
-priv fn find_any_literal(text: [u8], lits: [str], from: u64, ci: bool) -> Option<(u64, u64)> {
+priv fn literal_boundary_ok(text: [u8], pos: u64, end: u64, word: bool) -> bool {
+    if !word { return true }
+    let left_ok: bool = pos == 0 || !is_word(text[pos - 1])
+    let right_ok: bool = end >= text.len || !is_word(text[end])
+    left_ok && right_ok
+}
+
+priv fn find_any_literal_scan(text: [u8], lits: [str], from: u64, ci: bool, word: bool) -> Option<(u64, u64)> {
+    let best: u64 = u64.MAX
+    let which: u64 = 0u64
+    for k in 0..lits.len() {
+        let at: u64 = from
+        while at <= text.len {
+            let maybe = find_literal_from(text, lits[k], at, ci)
+            if maybe is .None { break }
+            let .Some(pos) = maybe else { break }
+            let end: u64 = pos + lits[k].len
+            if literal_boundary_ok(text, pos, end, word) {
+                if pos < best {
+                    best = pos
+                    which = k
+                }
+                break
+            }
+            if pos >= text.len { break }
+            at = pos + 1u64
+        }
+    }
+    if best == u64.MAX { return .None }
+    .Some((best, which))
+}
+
+priv fn find_any_literal(text: [u8], lits: [str], from: u64, ci: bool, word: bool) -> Option<(u64, u64)> {
     if lits.len() == 0 { return .None }
     let at0: u64 = from
     while at0 < text.len {
@@ -282,8 +314,9 @@ priv fn find_any_literal(text: [u8], lits: [str], from: u64, ci: bool) -> Option
             let v0: simd<u8, 32> = std.simd.u8x32.load(text, at0)
             let v1: simd<u8, 32> = std.simd.u8x32.load(text, at0 + 1u64)
             let mask: u32 = 0u32
+            let has_empty: bool = false
             for k in 0..lits.len() {
-                if lits[k].len == 0 { continue }
+                if lits[k].len == 0 { has_empty = true; continue }
                 let first: u8 = lits[k].byte(0)
                 let f0: u8 = if ci && first >= 'A' && first <= 'Z' { first + 32u8 } else { first }
                 let f1: u8 = if ci && f0 >= 'a' && f0 <= 'z' { f0 - 32u8 } else { f0 }
@@ -304,22 +337,16 @@ priv fn find_any_literal(text: [u8], lits: [str], from: u64, ci: bool) -> Option
                 let pos: u64 = at0 + bit.to_u64()
                 bits = bits & (bits - 1u32)
                 for k in 0..lits.len() {
-                    if verify_literal_at(text, lits[k], pos, ci) { return .Some((pos, k)) }
+                    let end: u64 = pos + lits[k].len
+                    if verify_literal_at(text, lits[k], pos, ci) && literal_boundary_ok(text, pos, end, word) {
+                        return .Some((pos, k))
+                    }
                 }
             }
+            if has_empty { return find_any_literal_scan(text, lits, at0, ci, word) }
             at0 += 32u64
         } else {
-            let best: u64 = u64.MAX
-            let which: u64 = 0u64
-            for k in 0..lits.len() {
-                let maybe = find_literal_from(text, lits[k], at0, ci)
-                if maybe is .Some(pos) && pos < best {
-                    best = pos
-                    which = k
-                }
-            }
-            if best == u64.MAX { return .None }
-            return .Some((best, which))
+            return find_any_literal_scan(text, lits, at0, ci, word)
         }
     }
     .None

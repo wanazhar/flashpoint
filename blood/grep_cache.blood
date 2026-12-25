@@ -15,7 +15,7 @@ pub fn grep_cache_base() -> str needs { std.sys.Env } {
     std.path.join(base, "fpt/grep-v1")
 }
 
-pub fn grep_cache_path(raw_args: [std.bytes.Bytes], root: std.bytes.Bytes) -> str needs { std.sys.Env, std.sys.Fs } {
+priv fn grep_cache_path(raw_args: [std.bytes.Bytes], root: std.bytes.Bytes, fixed_alternatives: bool) -> str needs { std.sys.Env, std.sys.Fs } {
     let base = grep_cache_base()
     if base.len == 0 { return "" }
     let canonical: str = try {
@@ -24,7 +24,9 @@ pub fn grep_cache_path(raw_args: [std.bytes.Bytes], root: std.bytes.Bytes) -> st
         std.sys.IoError { .. } => std.text.from_utf8_lossy(root.view_of()),
     }
     let h = std.hash.Blake3.new()
-    h.update("fpt-grep-cache-v1\0")
+    // Old results for repeated -F patterns searched for one joined string.
+    if fixed_alternatives { h.update("fpt-grep-cache-fixed-alts-v1\0") }
+    else { h.update("fpt-grep-cache-v1\0") }
     h.update(canonical)
     let sep: [u8; 1] = [0u8]
     h.update(sep)
@@ -49,10 +51,9 @@ priv fn cache_read_u64(data: [u8], at: u64) -> Option<u64> {
 
 /// Return cached `(output, status)` only when the path-index snapshot and every
 /// cached file identity still match. Any mismatch is a miss.
-priv fn grep_cache_lookup(raw_args: [std.bytes.Bytes], root: std.bytes.Bytes, paths: Paths) -> Option<(std.bytes.Bytes, u8)>
-    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.tasks.Tasks }
+priv fn grep_cache_lookup(path: str, root: std.bytes.Bytes, paths: Paths) -> Option<(std.bytes.Bytes, u8)>
+    needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks }
 {
-    let path = grep_cache_path(raw_args, root)
     if path.len == 0 { return .None }
     let data: Vec<u8> = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return .None }
     let bytes: [u8] = data.view_of()
@@ -116,11 +117,10 @@ priv fn identities_match(bytes: [u8], offsets: [u64]) -> bool needs { std.os.Lib
 
 // Save the identity observed before scanning. A later stat could pair old
 // output with a replacement file. Skip incomplete or failed reads entirely.
-priv fn grep_cache_store(raw_args: [std.bytes.Bytes], root: std.bytes.Bytes, files: [std.bytes.Bytes],
-                         mapped: [Vec<GrepFileResult>], width: u64, status: u8, output: [u8])
+priv fn grep_cache_store(path: str, files: [std.bytes.Bytes], mapped: [Vec<GrepFileResult>],
+                         width: u64, status: u8, output: [u8])
     needs { std.sys.Env, std.sys.Fs }
 {
-    let path = grep_cache_path(raw_args, root)
     if path.len == 0 { return }
     let base = grep_cache_base()
     std.sys.Fs.make_dir_all(base) ?? return

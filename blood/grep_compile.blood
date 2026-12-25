@@ -158,23 +158,10 @@ priv fn parse_token(pattern: str, at: u64, literal: bool) -> (Tok, u64) {
     (t, i)
 }
 
-priv fn parse_regex(pattern: str, literal: bool, ignore_case: bool) -> Regex {
+priv fn parse_regex(pattern: str, ignore_case: bool) -> Regex {
     let alts: Vec<Vec<Tok>> = []
     let cur: Vec<Tok> = []
     let i: u64 = 0
-    if literal {
-        while i < pattern.len {
-            let (t, next) = parse_token(pattern, i, true)
-            cur.push(t)
-            i = next
-        }
-        alts.push(cur.clone())
-        let lits: Vec<str> = []
-        let text: str = ""
-        for tok in cur.clone() { text.push_byte(tok.ch) }
-        lits.push(text)
-        return Regex { alts, ignore_case, literals: lits, all_literal: true, first_lit: if lits.len() > 0 && lits[0].len > 0 { Option.Some(lits[0].byte(0)) } else { Option.None {} } }
-    }
     while i < pattern.len {
         let b: u8 = pattern.byte(i)
         if b == '\\' && i + 1 < pattern.len {
@@ -196,6 +183,10 @@ priv fn parse_regex(pattern: str, literal: bool, ignore_case: bool) -> Regex {
         i = next
     }
     alts.push(cur)
+    finish_regex(move alts, ignore_case)
+}
+
+priv fn finish_regex(move alts: Vec<Vec<Tok>>, ignore_case: bool) -> Regex {
     let lits: Vec<str> = []
     let all_lit: bool = true
     for alt in alts {
@@ -222,10 +213,22 @@ priv fn parse_regex(pattern: str, literal: bool, ignore_case: bool) -> Regex {
 }
 
 priv fn compile_patterns(o: GrepOpts) -> Regex {
+    if o.literal {
+        let alts: Vec<Vec<Tok>> = []
+        for pattern in o.patterns {
+            let tokens: Vec<Tok> = Vec.with_capacity(pattern.len)
+            for i in 0..pattern.len {
+                let (t, _) = parse_token(pattern, i, true)
+                tokens.push(t)
+            }
+            alts.push(tokens)
+        }
+        return finish_regex(move alts, o.ignore_case)
+    }
     let combined: str = ""
     for i in 0..o.patterns.len() {
         if i > 0 { combined.push_byte('|') }
         combined.push(o.patterns[i])
     }
-    parse_regex(combined, o.literal, o.ignore_case)
+    parse_regex(combined, o.ignore_case)
 }
