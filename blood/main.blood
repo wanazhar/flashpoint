@@ -40,6 +40,7 @@ pub struct Options {
     index_local: bool = false,
     git_status: bool = false,
     status_filter: str = "",
+    preset: str = "",
 }
 
 @derive(cli.Command)
@@ -74,6 +75,7 @@ priv struct Cli {
     @cli.Command(help: "annotate path results with git state") git_status: bool,
     @cli.Command(value_name: "STATUS", help: "filter by git status: changed, modified, staged, untracked, deleted, clean") status: Option<str>,
     @cli.Command(help: "shortcut for --status changed") changed: bool,
+    @cli.Command(value_name: "NAME", help: "apply a built-in preset: files, changed, all, git") preset: Option<str>,
     @cli.Command(positional: true, value_name: "ARG", help: "PATTERN for search, or ROOT for --list") args: Vec<cli.RawOperand>,
 }
 
@@ -137,6 +139,12 @@ pub fn parse_args_bytes(raw_args: [std.bytes.Bytes]) -> Options fails { Fault } 
     o.index_local = c.index_local
     o.git_status = c.git_status
     if c.changed { o.status_filter = "changed" }
+    if c.preset is .Some(name) {
+        if !(name == "files" || name == "default" || name == "changed" || name == "all" || name == "git") {
+            fail Fault.Usage { message: "fpt: unknown preset '$name'; supports files, changed, all, git" }
+        }
+        o.preset = name
+    }
     if c.status is .Some(status) {
         if !(status == "changed" || status == "modified" || status == "staged" || status == "untracked" || status == "deleted" || status == "clean") {
             fail Fault.Usage { message: "fpt: unknown git status '$status'; supports changed, modified, staged, untracked, deleted, clean" }
@@ -519,6 +527,7 @@ pub fn main() -> u8 {
         if exec_grep(raw_args.view_of()) is .Some(code) { return code }
         try {
             let opts: Options = parse_args_bytes(raw_args.view_of())?
+            apply_config_defaults(mut opts)
             let out = std.bytes.Bytes.with_capacity(std.io.STDOUT_BUFFER_BYTES)
             let code: u8 = execute(opts, mut out)?
             if out.len() > 0 {

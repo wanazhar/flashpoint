@@ -77,6 +77,8 @@ fpt --completions SHELL    emit bash, zsh, fish, or PowerShell completions
     list against the fresh path index after other searches rebuild it. Each
     result-cache directory is limited to 64 MiB by default, with
     `FPT_CACHE_MAX_BYTES` overriding the cap.
+- `--preset files|changed|all|git` applies built-in defaults.
+- `$XDG_CONFIG_HOME/fpt/config` accepts `hidden`, `no_ignore`, `git_status`, `preset`, and `status` key/value defaults.
 - `--no-cache` and `FPT_NO_CACHE=1` bypass result caches. `--no-index` bypasses
   the path index and daemon for path search; `--hidden`, filters, and other
   non-default walk settings also bypass them.
