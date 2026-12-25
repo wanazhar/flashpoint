@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- MCP decodes UTF-8 and escaped JSON strings, reports protocol errors and
+  uses validated indexes for paginated file and content searches.
+- Picker filters apply before the result cap. Editing clears removed tokens,
+  Ctrl-G preserves other terms and Git boosts load in the background.
+- Explicit Git status searches include missing tracked paths and distinguish
+  staged deletions from worktree deletions.
+- Git record and regex expansion checks bound malformed input handling.
+- Shell history selection preserves commands. Release verification installs
+  the extracted binary, manual and completions in an isolated prefix.
+
 - Native `.git/index` v2/v3 parser and worktree status annotations; removed the
   `git` subprocess dependency.
 - Lossless raw-byte traversal through direct `getdents64` parsing.

@@ -1,28 +1,27 @@
-# Release checklist
+# Release verification
 
-There are no published release binaries yet. This checklist describes how to
-build and package a local artifact for the verified Linux aarch64 host.
+Run `./blood/ci.sh` from the repository root with Blood 0.0.23, Clang,
+Python 3, Git, ripgrep, Bash, Zsh, Fish, GNU coreutils and util-linux
+available. Linux aarch64 is the verified local target.
 
-1. From `blood/`, run:
+The suite checks and tests the sources, runs `blood/release.sh` and
+exercises the resulting binary with the integration tests. The release
+script can also run independently. It checks the binary version against
+`package.blood`, packages the host build, verifies the checksum and installs
+the extracted archive into a temporary prefix containing a space. It
+compares the installed binary, manual and three shell completions and
+runs a filter query before moving the artifacts into `blood/dist/`.
 
-   ```sh
-   blood check
-   blood test
-   blood build --release --opt 3 --lto thin -o fpt
-   ```
+To verify and install the Linux aarch64 package locally, run
 
-2. Run `./ci.sh` from `blood/`. It runs checks, tests, the release build, and
-   the differential and PTY harnesses.
+```sh
+cd blood/dist
+sha256sum -c fpt-0.1.0-linux-aarch64.sha256
+mkdir -p unpacked
+tar -xzf fpt-0.1.0-linux-aarch64.tar.gz -C unpacked
+PREFIX="$HOME/.local" ./unpacked/install.sh
+"$HOME/.local/bin/fpt" --version
+```
 
-3. Run `./release.sh`. It produces
-   `dist/fpt-0.1.0-linux-aarch64.tar.gz` and a matching `.sha256` file.
-
-4. Confirm the archive contains `fpt`, `README.md`, `PERFORMANCE.md`,
-   `COMPATIBILITY.md`, `CHANGELOG.md`, `fpt.1`, `install.sh`, and
-   `integrations/`.
-
-5. If publishing later, attach the archive and checksum to a tagged release.
-   No release has been published yet.
-
-`install.sh` installs the built binary, man page, and shell completions under
-`$PREFIX` (default `~/.local`).
+Publication is separate. Attach the verified archive and checksum together
+when cutting a tagged release.
