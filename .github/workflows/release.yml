@@ -1,0 +1,72 @@
+name: Release
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-fpt
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Validate the next stable release
+        id: version
+        run: |
+          version=$(python3 blood/version.py --notes notes.md)
+          tag="v$version"
+          previous=$(git tag --list 'v*' --sort=-version:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed -n '1p')
+          if [[ -n "$previous" ]] && ! printf '%s\n' "$previous" "$tag" | sort -V -C -u; then
+            echo "::error::Expected a new version after $previous, got $tag"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/setup-blood
+      - name: Build, verify installation and run all suites
+        run: |
+          test "$(uname -m)" = aarch64
+          ./blood/ci.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            notes.md
+            blood/dist/*.tar.gz
+            blood/dist/*.sha256
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+      - name: Publish the verified commit and assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          test "$(gh api "repos/$GH_REPO/commits/master" --jq .sha)" = "$GITHUB_SHA"
+          name="fpt-${TAG#v}-linux-aarch64"
+          (cd blood/dist && sha256sum -c "$name.sha256")
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" --silent 2>/dev/null; then
+            echo "::error::Tag $TAG already exists"
+            exit 1
+          fi
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" \
+            --notes-file notes.md "blood/dist/$name.tar.gz" "blood/dist/$name.sha256"

@@ -1,0 +1,20 @@
+name: Set up Blood
+description: Install the compiler and Linux test tools
+runs:
+  using: composite
+  steps:
+    - name: Install build and test tools
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y zsh fish ripgrep clang libc-devtools time
+    - name: Install Blood
+      shell: bash
+      env:
+        BLOOD_VERSION: '0.0.23'
+      run: |
+        installer="$RUNNER_TEMP/install-blood.sh"
+        curl --retry 3 --retry-max-time 45 -fsSL -o "$installer" \
+          "https://github.com/anomalyco/blood/raw/v$BLOOD_VERSION/tools/install/install.sh"
+        sh "$installer" --version "$BLOOD_VERSION"
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
