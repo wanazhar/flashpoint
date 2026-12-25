@@ -192,3 +192,19 @@ test "walk CLI globs cross directories and never reinclude exclusions" {
         assert collect(raw, empty, false).len() == 0
     }
 }
+
+test "walk preserves non-utf8 directory entry names" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("fpt-rawwalk")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.bytes.Bytes.from_vec(std.bytes.of_str(tmp.path()))
+        let raw_name = b"raw-\xff.txt"
+        let target = std.bytes.Bytes.with_capacity(tmp.path().len + 11u64)
+        target.push_str(tmp.path())
+        target.push_bytes(b"/raw-\xff.txt")
+        std.sys.Fs.write_os(std.path.OsPath.from_bytes(target.view_of()), b"x")?
+        let got = collect(root, WalkConfig.new(), false)
+        assert got.len() == 1
+        assert has_path(got, raw_name)
+    }
+}
