@@ -329,3 +329,24 @@ test "picker preview scroll keys move the preview window" {
     let _ = picker.handle_key(picker_chord('y', terminal.MOD_CTRL))
     assert picker.preview_scroll() > 0u64
 }
+
+test "status cycling keeps filters and text while clearing resets everything" {
+    let picker = PickerState.new(move picker_paths(["src/main.rs"]))
+    picker.query = "*.rs /src/ ma"
+    for status in ["changed", "staged", "untracked", ""] {
+        let _ = picker.handle_key(picker_chord('g', terminal.MOD_CTRL))
+        let parsed = picker_query_tokens(picker.query())
+        assert parsed.filter_status == status
+        assert parsed.active_query == "ma"
+        assert parsed.filter_path == "src"
+        assert parsed.filter_ext == ".rs"
+    }
+    assert picker.query() == "*.rs /src/ ma"
+    let _ = picker.handle_key(picker_key(0))
+    assert picker.query() == "*.rs /src/ ma "
+    let _ = picker.handle_key(picker_chord('u', terminal.MOD_CTRL))
+    assert !picker_filtered(picker_query_tokens(picker.query()))
+    picker.query = "*.rs"
+    for _ in 0..4 { let _ = picker.handle_key(picker_key(terminal.KEY_BACKSPACE)) }
+    assert !picker_filtered(picker_query_tokens(picker.query()))
+}

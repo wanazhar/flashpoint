@@ -15,11 +15,6 @@ pub struct PickerState {
     paths: Paths,
     query: str,
     hits: Vec<Ranked>,
-    boosts: Vec<u64> = [],
-    statuses: Vec<GitStatus> = [],
-    filter_status: str = "",
-    active_query: str = "",
-    filter_epoch: u64 = 0,
     selected: u64,
     checked: Vec<u64>,
     pub show_preview: bool = false,
@@ -51,15 +46,6 @@ pub fn PickerState.collect(root: std.bytes.Bytes, config: WalkConfig, prefixed: 
 }
 
 pub fn PickerState.query(s: PickerState) -> str { s.query.clone() }
-pub fn PickerState.active_query(s: PickerState) -> str { s.active_query.clone() }
-pub fn PickerState.filter_epoch(s: PickerState) -> u64 { s.filter_epoch }
-
-pub fn PickerState.set_statuses(mut s: PickerState, statuses: [GitStatus]) {
-    s.statuses = Vec.with_capacity(statuses.len())
-    for status in statuses { s.statuses.push(status) }
-    s.filter_epoch += 1u64
-}
-
 priv struct PickerQuery {
     filter_status: str = "",
     filter_ext: str = "",
@@ -97,12 +83,27 @@ priv fn picker_query_tokens(query: str) -> PickerQuery {
     s
 }
 
-pub fn PickerState.update_query_tokens(mut s: PickerState) -> str {
-    s.filter_epoch += 1u64
-    let parsed = picker_query_tokens(s.query)
-    s.filter_status = parsed.filter_status.clone()
-    s.active_query = parsed.active_query.clone()
-    s.active_query.clone()
+// Keep the status token at the front so typing can continue at the end.
+priv fn cycle_picker_status(query: str) -> str {
+    let current = picker_query_tokens(query)
+    let next: str = if current.filter_status == "" { "changed" }
+        else if current.filter_status == "changed" { "staged" }
+        else if current.filter_status == "staged" { "untracked" }
+        else { "" }
+    let out: str = ""
+    if next.len > 0 { out.push("status:$next ") }
+    let at: u64 = 0
+    while at < query.len {
+        let start = at
+        while at < query.len && query.byte(at) != ' ' { at += 1 }
+        let token = query[start..at].clone()
+        if !token.starts_with("status:") {
+            out.push(token)
+            if at < query.len { out.push_byte(' ') }
+        }
+        at += 1
+    }
+    out
 }
 
 priv fn picker_hit_allowed(s: PickerQuery, paths: Paths, statuses: [GitStatus], id: u64) -> bool {
@@ -346,12 +347,12 @@ pub fn PickerState.handle_key(mut s: PickerState, key: tui.KeyEvent) -> tui.Acti
         return .Redraw
     }
     if picker_ctrl(key, 'g') {
-        if s.filter_status == "" { s.filter_status = "changed" }
-        else if s.filter_status == "changed" { s.filter_status = "staged" }
-        else if s.filter_status == "staged" { s.filter_status = "untracked" }
-        else { s.filter_status = "" }
-        s.filter_epoch += 1u64
-        s.query = "status:${s.filter_status}".clone()
+        s.query = cycle_picker_status(s.query)
+        return .Redraw
+    }
+    // Ctrl-Space is NUL on a traditional terminal. Plain Space checks a row.
+    if picker_plain(key) && key.code == 0 {
+        s.query.push_byte(' ')
         return .Redraw
     }
     if picker_ctrl(key, 'a') {
