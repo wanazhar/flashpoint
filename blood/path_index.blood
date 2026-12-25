@@ -183,12 +183,18 @@ priv fn parse_snapshot(bytes: [u8]) -> Option<PathSnapshot> {
 
 priv fn load_index_bytes(bytes: [u8]) -> Option<Paths> needs { std.sys.Fs } {
     let .Some(snapshot) = parse_snapshot(bytes) else { return .None }
+    // .git is skipped by the walker. Creating info/exclude inside it does
+    // not necessarily touch any stamped directory.
+    let exclude = join_bytes2(snapshot.stamps[0].2.view_of(), ".git/info/exclude")
+    let recorded: bool = false
     for (kind, mtime, path) in snapshot.stamps {
+        if kind == STAMP_FILE && std.bytes.eq(path.view_of(), exclude.view_of()) { recorded = true }
         let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(path.view_of())) catch { std.sys.IoError { .. } => return .None }
         let want_kind: std.sys.FileKind = if kind == STAMP_DIR { std.sys.FileKind.Dir } else { std.sys.FileKind.File }
         if st.kind != want_kind { return .None }
         if st.modified.ns.to_u64() != mtime { return .None }
     }
+    if !recorded && (std.sys.Fs.exists_os(std.path.OsPath.from_bytes(exclude.view_of())) ?? true) { return .None }
     .Some(snapshot.paths)
 }
 

@@ -36,7 +36,7 @@ priv fn patch_directory(root: std.bytes.Bytes, prefixed: bool, cache_path: str) 
     }
     if changed.len() == 0 { return .None }
     for suffix in [".gitignore", ".ignore", ".git/info/exclude"] {
-        let ip = join_bytes2(changed.view_of(), suffix)
+        let ip = if suffix == ".git/info/exclude" { join_bytes2(root.view_of(), suffix) } else { join_bytes2(changed.view_of(), suffix) }
         if (std.sys.Fs.exists_os(std.path.OsPath.from_bytes(ip.view_of())) ?? true) { return .None }
     }
     let abs_prefix = join_bytes2(changed.view_of(), b"")

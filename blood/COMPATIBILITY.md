@@ -5,7 +5,7 @@
 | Path listing / filtering / multi-select | Supported |
 | Raw POSIX path bytes | Supported end to end; direct `getdents64` traversal preserves non-UTF-8 directory names |
 | Hidden / ignore files | Local `.gitignore`, `.ignore`, and `.git/info/exclude`; anchored paths, negation, directory-only rules, leading `**/`, trailing `/**`, and `a/**/b` forms |
-| Path index | Memory-mapped snapshot with directory and ignore-file freshness stamps, shallow refresh for single-directory file changes |
+| Path index | Memory-mapped snapshot with directory and ignore-file freshness stamps, shallow refresh for single-directory file changes, checks newly created root `.git/info/exclude` |
 | Content index | Trigram Bloom index, lazily built for literal search, validated per file |
 | Filter cache | Content/file-identity keyed; pre-read hit; `FPT_CACHE_MAX_BYTES` eviction |
 | Grep cache | Invocation-keyed; ordered path list checked against fresh index plus per-file length, mtime, and inode validation |

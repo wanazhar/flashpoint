@@ -116,3 +116,18 @@ test "shallow refresh preserves depth-first order for root and nested edits" {
         }
     }
 }
+
+test "creating git info exclude invalidates an otherwise fresh snapshot" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("fpt-exclude")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = index_raw(tmp.path())
+        let base = std.path.join(tmp.path(), ".ff")
+        std.sys.Fs.make_dir_all(std.path.join(tmp.path(), ".git/info"))?
+        std.sys.Fs.write(std.path.join(tmp.path(), "ignored"), b"x")?
+        assert build_index(root, false, base).len() == 1
+        std.sys.Fs.write(std.path.join(tmp.path(), ".git/info/exclude"), b"ignored\n")?
+        assert load_index(root, false, base) is .None
+        assert refresh_index(root, false, base).len() == 0
+    }
+}
