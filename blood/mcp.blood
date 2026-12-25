@@ -49,33 +49,67 @@ priv fn mcp_tool_result_cursor(text: str, next_cursor: str) -> str {
     out
 }
 
-priv fn mcp_find_files(o: Options, args: std.json.Value) -> str needs { std.os.Libc, std.sys.Fs } {
+priv fn mcp_use_index(o: Options) -> bool needs { std.sys.Env } {
+    can_use_path_cache(o) && !std.sys.Env.var("FPT_NO_CACHE").is_some()
+}
+
+priv fn mcp_paths(o: Options, root: std.bytes.Bytes, prefixed: bool) -> Paths
+    needs { std.os.Libc, std.sys.Fs, std.sys.Env }
+{
+    if mcp_use_index(o) {
+        let local = o.index_local || (std.sys.Env.var("FPT_INDEX_LOCAL") ?? "0") != "0"
+        let base = if local { std.path.join(std.text.from_utf8_lossy(root.view_of()), ".ff") } else { index_cache_base() }
+        if load_index(root, false, base) is .Some(paths) {
+            if !prefixed { return paths }
+            let result = Paths.new()
+            for i in 0..paths.len() {
+                let full = join_search_path(root.view_of(), paths.get(i))
+                let _ = result.push(full.view_of())
+            }
+            return result
+        }
+    }
+    collect(root, WalkConfig.new(), prefixed)
+}
+
+priv fn mcp_find_files(o: Options, args: std.json.Value) -> str needs { std.os.Libc, std.sys.Fs, std.sys.Env } {
     let query: str = mcp_string(args, "query") ?? ""
     let root_s: str = mcp_string(args, "path") ?? "."
     let limit: u64 = mcp_number(args, "limit") ?? 20u64
     let root = std.bytes.Bytes.from_vec(std.bytes.of_str(root_s))
-    let config = WalkConfig.new()
     let prefixed: bool = !std.bytes.eq(root.view_of(), b".")
-    let paths: Paths = collect(root, config, prefixed)
-    let hits = rank(paths, query)
+    let paths: Paths = mcp_paths(o, root, prefixed)
     let cursor_s: str = mcp_string(args, "cursor") ?? ""
     let offset: u64 = cursor_s.parse_u64() ?? 0u64
+    if offset >= paths.len() { return mcp_tool_result("") }
+    // Keep one lookahead result for nextCursor. Clamp before adding user inputs.
+    let end = offset + std.num.min(limit, paths.len() - offset)
+    let keep = if end < paths.len() { end + 1 } else { end }
+    let hits: Vec<Ranked> = []
+    let count = paths.len()
+    if query.len != 0 {
+        let compiled = compile_candidate_query(query)
+        for i in 0..paths.len() {
+            if score_candidate_query(compiled, paths.get(i)) is .Some(score) {
+                offer_hit(paths, mut hits, Ranked { index: i, score }, keep)
+            }
+        }
+        hits.sort_unstable_by(|a: Ranked, b: Ranked| -> Ordering { hit_order(paths, a, b) })
+        count = hits.len()
+    }
     let out: str = ""
-    let count: u64 = 0u64
-    let idx: u64 = 0u64
-    let next_cursor: str = ""
-    for hit in hits {
-        if idx < offset { idx += 1u64; continue }
-        if count >= limit { next_cursor = "${offset + limit}"; break }
-        if count > 0u64 { out.push_byte('\n') }
-        out.push(std.text.from_utf8_lossy(paths.get(hit.index)))
-        count += 1u64
-        idx += 1u64
+    let next_cursor = if count > end { "$end" } else { "" }
+    let idx = offset
+    while idx < count && idx < end {
+        if idx > offset { out.push_byte('\n') }
+        let id = if query.len == 0 { idx } else { hits[idx].index }
+        out.push(std.text.from_utf8_lossy(paths.get(id)))
+        idx += 1
     }
     mcp_tool_result_cursor(out, next_cursor)
 }
 
-priv fn mcp_grep(o: Options, args: std.json.Value) -> str needs { std.os.Libc, std.sys.Fs } {
+priv fn mcp_grep(o: Options, args: std.json.Value) -> str needs { std.os.Libc, std.sys.Fs, std.sys.Env } {
     let pattern: str = mcp_string(args, "pattern") ?? {
         mcp_string(args, "query") ?? ""
     }
@@ -86,11 +120,13 @@ priv fn mcp_grep(o: Options, args: std.json.Value) -> str needs { std.os.Libc, s
     let limit: u64 = mcp_number(args, "limit") ?? 100u64
     let context: u64 = mcp_number(args, "context") ?? 0u64
     let root = std.bytes.Bytes.from_vec(std.bytes.of_str(root_s))
-    let config = WalkConfig.new()
     let prefixed: bool = !std.bytes.eq(root.view_of(), b".")
-    let paths: Paths = collect(root, config, prefixed)
+    let paths: Paths = mcp_paths(o, root, prefixed)
     let regex_mode: bool = mode == "regex"
-    let re = parse_regex(pattern, false)
+    let re = parse_regex(if regex_mode { pattern } else { "" }, false)
+    let snapshot: Option<ContentIndex> = if !regex_mode && pattern.len >= 3 && mcp_use_index(o) {
+        read_content_snapshot(root)
+    } else { .None }
     let out: str = ""
     let matches_emitted: u64 = 0u64
     let match_index: u64 = 0u64
@@ -99,20 +135,26 @@ priv fn mcp_grep(o: Options, args: std.json.Value) -> str needs { std.os.Libc, s
     for i in 0..paths.len() {
         if stop { break }
         let full = if prefixed { std.bytes.Bytes.from_vec(paths.get(i).to_vec()) } else { join_search_path(root.view_of(), paths.get(i)) }
+        if snapshot is .Some(index) && index.find_index(paths.get(i)) is .Some(entry) {
+            let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(full.view_of())) catch { std.sys.IoError { .. } => continue }
+            if index.entry_fresh(entry, st.len, st.modified.ns.to_u64(), st.inode)
+                && !index.entry_may_contain_literal(entry, pattern) { continue }
+        }
         let data = std.sys.Fs.read_os(std.path.OsPath.from_bytes(full.view_of())) catch { std.sys.IoError { .. } => continue }
         if file_has_nul(data.view_of()) { continue }
         let raw: [u8] = data.view_of()
         let spans: Vec<(u64, u64)> = []
         let line_start: u64 = 0u64
-        while line_start < raw.len {
-            let nl = std.bytes.find_byte(raw, line_start, raw.len, '\n')
-            let line_end = if nl > line_start && raw[nl - 1u64] == '\r' { nl - 1u64 } else { nl }
-            spans.push((line_start, line_end))
-            if nl >= raw.len { break }
-            line_start = nl + 1u64
-        }
-        let li: u64 = 0u64
-        while li < spans.len() && !stop {
+        let li: u64 = 0
+        while !stop {
+            // Parse only through the requested trailing context.
+            while line_start < raw.len && spans.len() - li <= context {
+                let nl = std.bytes.find_byte(raw, line_start, raw.len, '\n')
+                let line_end = if nl > line_start && raw[nl - 1u64] == '\r' { nl - 1u64 } else { nl }
+                spans.push((line_start, line_end))
+                line_start = if nl == raw.len { nl } else { nl + 1 }
+            }
+            if li >= spans.len() { break }
             let (ls, le) = spans[li]
             let line_bytes: [u8] = raw[ls..le]
             let hit: bool = if regex_mode {

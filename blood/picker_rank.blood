@@ -13,8 +13,8 @@ priv fn hit_order(paths: Paths, a: Ranked, b: Ranked) -> Ordering {
 }
 
 // Worst hit at the root. Most candidates require only one comparison.
-priv fn offer_hit(paths: Paths, mut heap: Vec<Ranked>, hit: Ranked) {
-    if heap.len() < RANK_LIMIT {
+priv fn offer_hit(paths: Paths, mut heap: Vec<Ranked>, hit: Ranked, limit: u64) {
+    if heap.len() < limit {
         let at = heap.len()
         heap.push(hit)
         while at > 0 {
@@ -62,7 +62,7 @@ priv fn rank_range(paths: Paths, query: CandidateQuery, boosts: [u64], filters: 
             if !picker_hit_allowed(filters, paths, statuses, i) { continue }
             if score_candidate_query(query, paths.get(i)) is .Some(score) {
                 let boost: i64 = if i < boosts.len { boosts[i].to_i64() } else { 0 }
-                offer_hit(paths, mut heap, Ranked { index: i, score: score + boost })
+                offer_hit(paths, mut heap, Ranked { index: i, score: score + boost }, RANK_LIMIT)
             }
         }
     }
@@ -91,7 +91,7 @@ priv fn rank_batch(paths: Paths, query: CandidateQuery, boosts: [u64], filters: 
     let width = std.num.min(8u64, std.tasks.Tasks.width())
     if width <= 1 || end - start < 32768 {
         let hits = rank_range(paths, query, boosts, filters, statuses, start, end)
-        for hit in hits { offer_hit(paths, mut heap, hit) }
+        for hit in hits { offer_hit(paths, mut heap, hit, RANK_LIMIT) }
         return
     }
     let parts: Vec<(u64, u64)> = []
@@ -103,7 +103,7 @@ priv fn rank_batch(paths: Paths, query: CandidateQuery, boosts: [u64], filters: 
         rank_range(paths, query, boosts, filters, statuses, part.0, part.1)
     })
     for run in runs {
-        for hit in run { offer_hit(paths, mut heap, hit) }
+        for hit in run { offer_hit(paths, mut heap, hit, RANK_LIMIT) }
     }
 }
 
