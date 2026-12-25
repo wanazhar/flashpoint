@@ -77,14 +77,53 @@ priv fn emit_line(mut out: std.bytes.Bytes, path: [u8], line_no: u64, line: [u8]
 }
 
 priv fn emit_regex_only(o: GrepOpts, re: Regex, path: [u8], data: [u8], mut out: std.bytes.Bytes) -> bool {
+    // Keep suffix tables local to groups of lines when no branch can span
+    // a newline or match an empty slice at a chunk boundary.
+    if data.len > 65536u64 && regex_chunkable(re) {
+        let start: u64 = 0
+        let line: u64 = 1
+        let hit: bool = false
+        while start < data.len {
+            let stop = std.num.min(data.len, start + 65536u64)
+            let end = std.bytes.find_byte(data, stop, data.len, '\n')
+            if emit_regex_chunk(o, re, path, data[start..end], line, mut out) { hit = true }
+            if end == data.len { break }
+            if o.line_numbers {
+                let scan = start
+                while scan <= end {
+                    scan = std.bytes.find_byte(data, scan, end + 1, '\n') + 1
+                    line += 1
+                }
+            }
+            start = end + 1
+        }
+        return hit
+    }
+    emit_regex_chunk(o, re, path, data, 1u64, mut out)
+}
+
+priv fn regex_chunkable(re: Regex) -> bool {
+    for alt in re.alts {
+        let required: bool = false
+        for tok in alt {
+            if match_one(tok, b"\n", 0u64, re.ignore_case).is_some() { return false }
+            if tok.min > 0 { required = true }
+        }
+        if !required { return false }
+    }
+    true
+}
+
+priv fn emit_regex_chunk(o: GrepOpts, re: Regex, path: [u8], data: [u8], line: u64, mut out: std.bytes.Bytes) -> bool {
     let show_path: bool = if o.no_filename { false } else if o.with_filename { true } else { o.paths.len() > 1 || !is_file_root(o, path) }
     let show_line: bool = o.line_numbers
     let from: u64 = 0u64
-    let line_no: u64 = 1u64
+    let line_no: u64 = line
     let counted_to: u64 = 0u64
     let hit: bool = false
+    let ends = regex_ends(re, data)
     while from <= data.len {
-        let maybe = regex_find(re, data, from)
+        let maybe = regex_find(re, data, from, ends.view_of())
         if maybe is .None { break }
         let .Some((s, e)) = maybe else { break }
         let accept: bool = if o.word {
