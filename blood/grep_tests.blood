@@ -88,6 +88,38 @@ test "greedy repeats choose the first successful alternative without recursion" 
     assert find_matches(huge, b"aaa", false).len() == 0
 }
 
+test "grep cache validation checks entries after a missing marker" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("fpt-grep-missing")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let missing = std.path.join(tmp.path(), "gone")
+        let present = std.path.join(tmp.path(), "present")
+        std.sys.Fs.write(present, b"hello")?
+        let payload = std.bytes.Bytes.new()
+        let miss_bytes = std.bytes.Bytes.from_vec(std.bytes.of_str(missing))
+        append_u64(mut payload, miss_bytes.len())
+        payload.push_bytes(miss_bytes.view_of())
+        payload.push_byte(GREP_ID_UNAVAILABLE)
+        payload.push_byte(0u8)
+        for _ in 0..5u64 { append_u64(mut payload, 0u64) }
+        let off1: u64 = payload.len()
+        let present_bytes = std.bytes.Bytes.from_vec(std.bytes.of_str(present))
+        append_u64(mut payload, present_bytes.len())
+        payload.push_bytes(present_bytes.view_of())
+        payload.push_byte(GREP_ID_SCANNED)
+        payload.push_byte(1u8)
+        append_u64(mut payload, 0u64)
+        append_u64(mut payload, 0u64)
+        append_u64(mut payload, 999u64)
+        append_u64(mut payload, 0u64)
+        append_u64(mut payload, 0u64)
+        let only_missing: Vec<u64> = [0u64]
+        assert identities_match(payload.view_of(), only_missing.view_of())
+        let both: Vec<u64> = [0u64, off1]
+        assert !identities_match(payload.view_of(), both.view_of())
+    }
+}
+
 test "ambiguous repetitions fail in bounded work" {
     let pattern: str = ""
     for _ in 0..64u64 { pattern.push("a*") }

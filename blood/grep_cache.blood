@@ -23,11 +23,6 @@ priv fn file_kind_code(kind: std.sys.FileKind) -> u8 {
     0u8
 }
 
-priv fn stat_ctime_ns(raw: std.sys.CStat) -> u64 {
-    let t = std.sys.stat_ctime(raw)
-    (t.sec * 1_000_000_000i64 + t.nsec).to_u64()
-}
-
 priv fn scanned_file_identity(st: std.sys.Stat) -> GrepFileIdentity {
     GrepFileIdentity {
         state: GREP_ID_SCANNED,
@@ -53,7 +48,7 @@ priv fn unavailable_file_identity(path: [u8]) -> GrepFileIdentity needs { std.os
         inode: std.sys.stat_ino(raw),
         len: st.len,
         mtime: st.modified.ns.to_u64(),
-        ctime: stat_ctime_ns(raw),
+        ctime: st.changed.ns.to_u64(),
     }
 }
 
@@ -171,7 +166,10 @@ priv fn identities_match(bytes: [u8], offsets: [u64]) -> bool needs { std.os.Lib
         let ctime = std.bytes.load_u64_le(bytes, path_end + 34u64)
         if state != GREP_ID_SCANNED && state != GREP_ID_UNAVAILABLE { return false }
         let raw = std.os.lstat_bytes(bytes[path_start..path_end]) catch {
-            std.os.Errno { .. } => return state == GREP_ID_UNAVAILABLE && kind == 0u8
+            std.os.Errno { .. } => {
+                if state == GREP_ID_UNAVAILABLE && kind == 0u8 { continue }
+                return false
+            },
         }
         let st = std.sys.stat_meta(raw)
         if file_kind_code(st.kind) != kind
@@ -179,7 +177,7 @@ priv fn identities_match(bytes: [u8], offsets: [u64]) -> bool needs { std.os.Lib
             || std.sys.stat_ino(raw) != inode
             || st.len != len
             || st.modified.ns.to_u64() != mtime
-            || stat_ctime_ns(raw) != ctime { return false }
+            || st.changed.ns.to_u64() != ctime { return false }
         if state == GREP_ID_SCANNED {
             if !(st.kind is std.sys.FileKind.File) { return false }
         } else if st.kind is std.sys.FileKind.File || st.kind is std.sys.FileKind.Symlink {
