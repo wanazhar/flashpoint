@@ -4,21 +4,30 @@
 import argparse
 import json
 import math
+import os
 import platform
+import tempfile
+from collections import defaultdict
 import subprocess
 import sys
 from pathlib import Path
 
+from scale import cold, large, summarize
+
 HERE = Path(__file__).resolve().parent
 
 
-def collect(binary, rounds):
+def collect(binary, rounds, scans):
     def run(script, *args):
         command = [sys.executable, HERE / script, "--blood", binary, *args]
         return json.loads(subprocess.check_output(command, timeout=300))
 
+    with tempfile.TemporaryDirectory(prefix="fpt-report-") as tmp:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("FPT_")}
+        env.update(HOME=tmp, XDG_CACHE_HOME=tmp + "/cache")
+        large(binary, Path(tmp), 100000, rounds, env, scans)
     return {
-        "scale": run("scale.py", "--rounds", str(rounds), "--sizes", "100000"),
+        "scale": {"milliseconds": summarize(scans)},
         "edits": run("workloads.py", "--rounds", str(rounds), "--modules", "10000"),
         "memory": run("memory.py"),
     }
@@ -70,9 +79,19 @@ def main():
     args = parser.parse_args()
     if args.rounds < 2 or not math.isfinite(args.max_ratio) or args.max_ratio <= 0:
         parser.error("use at least two rounds and a positive finite ratio")
+    # Alternate binaries within each literal workload so changes in machine
+    # load do not systematically favor the first build.
+    head = defaultdict(list)
+    base = defaultdict(list)
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, HOME=tmp, XDG_CACHE_HOME=tmp + "/cache")
+        cold(args.blood.resolve(), Path("/usr/include"), env, args.rounds, head, args.base.resolve())
+    for key in list(head):
+        if key.endswith("/base"):
+            base[key.removesuffix("/base") + "/fpt"] = head.pop(key)
     report = {"host": f"{platform.system()} {platform.machine()}", "rounds": args.rounds,
-              "base": collect(args.base.resolve(), args.rounds),
-              "head": collect(args.blood.resolve(), args.rounds)}
+              "base": collect(args.base.resolve(), args.rounds, base),
+              "head": collect(args.blood.resolve(), args.rounds, head)}
     args.out.write_text(json.dumps(report, indent=2) + "\n")
     if summary(report, args.max_ratio) and args.fail_on_regression:
         raise SystemExit(1)

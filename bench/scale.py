@@ -25,19 +25,21 @@ def timed(cmd, env, cwd):
     return duration, (proc.returncode, sorted(proc.stdout.splitlines()))
 
 
-def cold(binary, root, env, rounds, samples):
+def cold(binary, root, env, rounds, samples, base_binary=None):
     # --no-ignore prevents lazy content indexing. OS pages can be warm.
     for query in ("main", "fpt_absent_92831"):
         args = ["--no-ignore", "-F", query, root]
         cmds = {"rg": ["rg", "--no-config", *args],
                 "fpt": [binary, "--grep", "--no-cache", *args]}
+        if base_binary:
+            cmds["base"] = [base_binary, "--grep", "--no-cache", *args]
         for i in range(rounds + 1):
             outputs = {}
-            for name in (("rg", "fpt") if i % 2 else ("fpt", "rg")):
+            for name in (list(cmds) if i % 2 else list(reversed(cmds))):
                 duration, outputs[name] = timed(cmds[name], env, root)
                 if i:
                     samples[f"scan/{query}/{name}"].append(duration)
-            if outputs["rg"] != outputs["fpt"]:
+            if any(output != outputs["rg"] for output in outputs.values()):
                 raise AssertionError(f"status or line mismatch for {query!r} in {root}")
 
 
@@ -72,6 +74,11 @@ def large(binary, base, count, rounds, env, samples):
         picker(binary, root, env, count, frames, broad_hits=modules)
     for key, values in frames.items():
         samples[f"{count}/{key}"] = values
+
+
+def summarize(samples):
+    return {k: {"median": statistics.median(v), "p95": sorted(v)[math.ceil(.95 * len(v)) - 1],
+                "samples": v} for k, v in samples.items()}
 
 
 def compare(report, baseline, limit):
@@ -111,9 +118,7 @@ def main():
         for size in args.sizes:
             large(binary, base, size, args.rounds, env, samples)
     report = {"settings": {"sizes": args.sizes, "rounds": args.rounds, "root": str(root)},
-              "milliseconds": {k: {"median": statistics.median(v),
-                                   "p95": sorted(v)[math.ceil(.95 * len(v)) - 1],
-                                   "samples": v} for k, v in samples.items()}}
+              "milliseconds": summarize(samples)}
     print(json.dumps(report, indent=2))
     if args.baseline:
         failures = compare(report, json.loads(args.baseline.read_text()), args.max_ratio)
