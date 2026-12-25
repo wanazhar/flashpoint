@@ -132,13 +132,16 @@ fpt --index [ROOT]         build path and content indexes
 fpt --info [ROOT]          inspect index and cache stats
 fpt --forget [ROOT]        remove indexes and caches
 fpt --serve [ROOT]         run the resident path daemon
+fpt --mcp                  run a stdio MCP server
+fpt --init SHELL           bash, zsh, or fish shell integration
+fpt --preset NAME          files, changed, all, or git defaults
 fpt --completions SHELL    bash, zsh, fish, or PowerShell completions
 ```
 
 Path filters: `-H/--hidden`, `-I/--no-ignore`, `-d/--max-depth`,
 `-t/--type`, `-L/--follow`, `-e/--extension`, `-E/--exclude`, `-g/--glob`,
 `--iglob`, `--and-glob`, `--no-glob`, `-0/--null`, `--json-lines`,
-`--git-status`, `--index-local`.
+`--git-status`, `--status`, `--changed`, `--index-local`.
 
 Content flags include literal, regex, ignore-case, word, invert, context,
 count, files-with-matches, only-matching, vimgrep, JSON, replacement,
@@ -176,6 +179,8 @@ python3 bench/all_tools.py
   named captures, backreferences, lookarounds, and UTF-8 Unicode classes.
 - Native git status handles worktree and staged additions, modifications,
   deletions, and type changes against `HEAD` from loose or packed objects.
+- Interactive picker queries support `status:`, `*.ext`, and `/path/` filters.
+- `fpt --mcp` exposes paginated `find_files` and `grep` tools over stdio.
 - No external executables are invoked by `fpt` itself. `blood/release.sh` uses
   host `tar`/`sha256sum` for packaging, and editor/shell integrations invoke `fpt`.
 
