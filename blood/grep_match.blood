@@ -173,6 +173,26 @@ priv struct NfaThread {
     start: u64,
 }
 
+priv fn look_passes(re: Regex, inst: Inst, text: [u8], pos: u64) -> bool {
+    if inst.tok >= re.subs.len() { return false }
+    let sub = re.subs[inst.tok]
+    let neg: bool = (inst.y & 1u64) != 0u64
+    let behind: bool = (inst.y & 2u64) != 0u64
+    let found: bool = false
+    if !behind {
+        let m = regex_find_nfa(sub, text, pos)
+        if m is .Some(pair) && pair.0 == pos { found = true }
+    } else {
+        let mut_s: u64 = 0u64
+        while mut_s <= pos {
+            let m = regex_find_nfa(sub, text, mut_s)
+            if m is .Some(pair) && pair.0 == mut_s && pair.1 == pos { found = true; break }
+            mut_s += 1u64
+        }
+    }
+    if neg { !found } else { found }
+}
+
 priv fn nfa_add_thread(mut list: Vec<NfaThread>, mut visited: Vec<u64>, re: Regex, pc: u64, start: u64, text: [u8], pos: u64) {
     let stack: Vec<u64> = [pc]
     let stamp: u64 = pos + 1u64
@@ -190,6 +210,8 @@ priv fn nfa_add_thread(mut list: Vec<NfaThread>, mut visited: Vec<u64>, re: Rege
             stack.push(inst.x)
         } else if inst.kind is InstKind.Assert {
             if match_one(re.tokens[inst.tok], text, pos, re.ignore_case).is_some() { stack.push(inst.x) }
+        } else if inst.kind is InstKind.Look {
+            if look_passes(re, inst, text, pos) { stack.push(inst.x) }
         } else if inst.kind is InstKind.Consume || inst.kind is InstKind.Match {
             list.push(NfaThread { pc: cur, start })
         }
@@ -198,6 +220,14 @@ priv fn nfa_add_thread(mut list: Vec<NfaThread>, mut visited: Vec<u64>, re: Rege
 
 priv fn regex_find_nfa(re: Regex, text: [u8], from: u64) -> Option<(u64, u64)> {
     if re.prog.len() == 0u64 { return .None }
+    if re.has_backref {
+        let matched = regex_find_nfa_capture(re, text, from)
+        if matched is .Some(value) {
+            let (s, e, _) = value
+            return .Some((s, e))
+        }
+        return .None
+    }
     let visited: Vec<u64> = Vec.with_capacity(re.prog.len())
     for _ in 0..re.prog.len() { visited.push(0u64) }
     let cur: Vec<NfaThread> = []
@@ -281,10 +311,20 @@ priv fn nfa_add_cap_thread(mut list: Vec<NfaCapThread>, mut visited: Vec<u64>, r
             if match_one(re.tokens[inst.tok], text, pos, re.ignore_case).is_some() {
                 stack.push(NfaCapFrame { pc: inst.x, caps: cur_caps })
             }
-        } else if inst.kind is InstKind.Consume || inst.kind is InstKind.Match {
+        } else if inst.kind is InstKind.Look {
+            if look_passes(re, inst, text, pos) {
+                stack.push(NfaCapFrame { pc: inst.x, caps: cur_caps })
+            }
+        } else if inst.kind is InstKind.Consume || inst.kind is InstKind.Backref || inst.kind is InstKind.Match {
             list.push(NfaCapThread { pc: cur, start, caps: cur_caps })
         }
     }
+}
+
+priv fn schedule_cap_thread(mut pending: Map<u64, Vec<NfaCapThread>>, mut visited: Vec<u64>, re: Regex, pc: u64, start: u64, caps: Vec<u64>, text: [u8], target: u64) {
+    let list = pending.get_cloned(target) ?? Vec.new()
+    nfa_add_cap_thread(mut list, mut visited, re, pc, start, caps, text, target)
+    pending.insert(target, list)
 }
 
 priv fn regex_find_nfa_capture(re: Regex, text: [u8], from: u64) -> Option<(u64, u64, Vec<u64>)> {
@@ -294,14 +334,13 @@ priv fn regex_find_nfa_capture(re: Regex, text: [u8], from: u64) -> Option<(u64,
     for _ in 0..slots { initial.push(u64.MAX) }
     let visited: Vec<u64> = Vec.with_capacity(re.prog.len())
     for _ in 0..re.prog.len() { visited.push(0u64) }
-    let cur: Vec<NfaCapThread> = []
-    let b1: Vec<NfaCapThread> = []
-    let b2: Vec<NfaCapThread> = []
-    let b3: Vec<NfaCapThread> = []
-    let b4: Vec<NfaCapThread> = []
+    let pending: Map<u64, Vec<NfaCapThread>> = Map.new()
     let matched: Option<(u64, u64, Vec<u64>)> = .None
+    let max_sched: u64 = from
     let p: u64 = from
     while p <= text.len {
+        let cur = pending.get_cloned(p) ?? Vec.new()
+        pending.insert(p, Vec.new())
         if matched is .None {
             nfa_add_cap_thread(mut cur, mut visited, re, re.start, p, initial.clone(), text, p)
         }
@@ -317,27 +356,35 @@ priv fn regex_find_nfa_capture(re: Regex, text: [u8], from: u64) -> Option<(u64,
                 matched = .Some((th.start, p, done))
                 break
             }
+            let mut_next: u64 = u64.MAX
             if inst.kind is InstKind.Consume && p < text.len {
                 let next_opt = match_one(re.tokens[inst.tok], text, p, re.ignore_case)
-                if next_opt is .Some(next_pos) {
-                    let delta: u64 = next_pos - p
-                    if delta == 1u64 { nfa_add_cap_thread(mut b1, mut visited, re, inst.x, th.start, th.caps.clone(), text, next_pos) }
-                    else if delta == 2u64 { nfa_add_cap_thread(mut b2, mut visited, re, inst.x, th.start, th.caps.clone(), text, next_pos) }
-                    else if delta == 3u64 { nfa_add_cap_thread(mut b3, mut visited, re, inst.x, th.start, th.caps.clone(), text, next_pos) }
-                    else if delta == 4u64 { nfa_add_cap_thread(mut b4, mut visited, re, inst.x, th.start, th.caps.clone(), text, next_pos) }
+                if next_opt is .Some(next_pos) { mut_next = next_pos }
+            } else if inst.kind is InstKind.Backref {
+                let gid: u64 = inst.tok
+                let lo_slot: u64 = gid * 2u64
+                if lo_slot + 1u64 < th.caps.len() {
+                    let lo: u64 = th.caps[lo_slot]
+                    let hi: u64 = th.caps[lo_slot + 1u64]
+                    if lo != u64.MAX && hi != u64.MAX && lo <= hi && hi <= text.len {
+                        let blen: u64 = hi - lo
+                        if p + blen <= text.len {
+                            let mut_ok: bool = true
+                            for j in 0..blen {
+                                if text[lo + j] != text[p + j] { mut_ok = false; break }
+                            }
+                            if mut_ok { mut_next = p + blen }
+                        }
+                    }
                 }
             }
+            if mut_next != u64.MAX {
+                schedule_cap_thread(mut pending, mut visited, re, inst.x, th.start, th.caps.clone(), text, mut_next)
+                if mut_next > max_sched { max_sched = mut_next }
+            }
         }
-        let next_cur = b1
-        b1 = b2
-        b2 = b3
-        b3 = b4
-        b4 = Vec.new()
-        cur = next_cur
+        if matched is .Some(_) && p >= max_sched { break }
         p += 1u64
-        if matched is .Some(_) {
-            if cur.len() == 0u64 && b1.len() == 0u64 && b2.len() == 0u64 && b3.len() == 0u64 && b4.len() == 0u64 { break }
-        }
     }
     matched
 }
