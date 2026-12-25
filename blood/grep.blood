@@ -51,32 +51,38 @@ struct GrepFileResult {
     bytes_printed: u64,
 }
 
-priv fn grep_process_data(o: GrepOpts, re: Regex, path: std.bytes.Bytes, raw_data: [u8]) -> GrepFileResult {
-    let out = std.bytes.Bytes.new()
-    if file_has_nul(raw_data) {
-        if o.paths.len() == 1 && is_file_root(o, path.view_of()) {
-            let matched_any: bool = find_matches(re, raw_data, o.word).len() > 0
-            if matched_any {
-                out.push_str("binary file matches (found \"\\0\" byte around offset 4)\n")
-                return GrepFileResult {
-                    hit: true, searched: true, searched_bytes: raw_data.len, out,
-                    matched_lines: 0u64, matches: 0u64, bytes_printed: out.len(),
-                }
-            }
-        }
+priv fn grep_binary_result(o: GrepOpts, path: std.bytes.Bytes, data_len: u64, matched: bool) -> GrepFileResult {
+    let bin_out = std.bytes.Bytes.new()
+    let single: bool = o.paths.len() == 1 && is_file_root(o, path.view_of())
+    if single && matched {
+        bin_out.push_str("binary file matches (found \"\\0\" byte around offset 4)\n")
         return GrepFileResult {
-            hit: false, searched: true, searched_bytes: raw_data.len, out,
-            matched_lines: 0u64, matches: 0u64, bytes_printed: 0u64,
+            hit: true, searched: true, searched_bytes: data_len, out: bin_out,
+            matched_lines: 0u64, matches: 0u64, bytes_printed: bin_out.len(),
         }
     }
+    GrepFileResult {
+        hit: false, searched: true, searched_bytes: data_len, out: bin_out,
+        matched_lines: 0u64, matches: 0u64, bytes_printed: 0u64,
+    }
+}
+
+priv fn grep_process_data(o: GrepOpts, re: Regex, path: std.bytes.Bytes, raw_data: [u8]) -> GrepFileResult {
+    let out = std.bytes.Bytes.new()
     if o.json {
         let jr = emit_json_file(o, re, path.view_of(), raw_data, mut out)
+        if jr.hit && file_has_nul(raw_data) {
+            return grep_binary_result(o, path, raw_data.len, true)
+        }
         return GrepFileResult {
             hit: jr.hit, searched: true, searched_bytes: raw_data.len, out,
             matched_lines: jr.matched_lines, matches: jr.matches, bytes_printed: jr.bytes_printed,
         }
     }
     let hit = emit_file(o, re, path.view_of(), raw_data, false, mut out)
+    if hit && file_has_nul(raw_data) {
+        return grep_binary_result(o, path, raw_data.len, true)
+    }
     GrepFileResult {
         hit, searched: true, searched_bytes: raw_data.len, out,
         matched_lines: 0u64, matches: 0u64, bytes_printed: if hit { out.len() } else { 0u64 },
@@ -88,10 +94,18 @@ priv fn grep_process_file(o: GrepOpts, re: Regex, path: std.bytes.Bytes, prune: 
         hit: false, searched: false, searched_bytes: 0u64,
         out: std.bytes.Bytes.new(), matched_lines: 0u64, matches: 0u64, bytes_printed: 0u64,
     }
-    let cst: std.sys.CStat = std.os.stat_bytes(path.view_of()) catch { std.os.Errno { .. } => return empty }
+    let fd: std.os.Fd = std.os.open_bytes(path.view_of(), 0i32, 0u32) catch { std.os.Errno { .. } => return empty }
+    let stat_res: Result<std.sys.CStat, std.os.Errno> = try { .Ok(fd.borrow().fstat()?) } catch { e => .Err(e) }
+    let .Ok(cst) = stat_res else {
+        std.os.close_quiet(move fd)
+        return empty
+    }
     let st: std.sys.Stat = std.sys.stat_meta(cst)
-    if !(st.kind is std.sys.FileKind.File) { return empty }
-    let result = grep_regular_file(o, re, path, prune, st)
+    if !(st.kind is std.sys.FileKind.File) {
+        std.os.close_quiet(move fd)
+        return empty
+    }
+    let result = grep_regular_file(o, re, path, prune, st, move fd)
     if result.searched && result.searched_bytes == st.len {
         result.identity = .Some((st.len, st.modified.ns.to_u64(), st.inode))
     }
@@ -99,7 +113,8 @@ priv fn grep_process_file(o: GrepOpts, re: Regex, path: std.bytes.Bytes, prune: 
 }
 
 priv fn grep_regular_file(o: GrepOpts, re: Regex, path: std.bytes.Bytes, prune: Option<ContentIndex>,
-                          st: std.sys.Stat) -> GrepFileResult needs { std.os.Libc } {
+                          st: std.sys.Stat, move fd: std.os.Fd) -> GrepFileResult needs { std.os.Libc } {
+    defer std.os.close_quiet(move fd)
     let empty = GrepFileResult {
         hit: false, searched: false, searched_bytes: 0u64,
         out: std.bytes.Bytes.new(), matched_lines: 0u64, matches: 0u64, bytes_printed: 0u64,
@@ -133,8 +148,6 @@ priv fn grep_regular_file(o: GrepOpts, re: Regex, path: std.bytes.Bytes, prune: 
             out: std.bytes.Bytes.new(), matched_lines: 0u64, matches: 0u64, bytes_printed: 0u64,
         }
     }
-    let fd = std.os.open_bytes(path.view_of(), 0i32, 0u32) catch { std.os.Errno { .. } => return empty }
-    defer std.os.close_quiet(move fd)
     if st.len >= 65_536u64 {
         let mapped: Option<std.ReadMap> = try {
             Option.Some { value: std.os.mmap_ro_fd(fd.borrow(), st.len)? }
