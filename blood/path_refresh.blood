@@ -1,4 +1,4 @@
-/// Refresh direct files in one changed directory, retaining other candidate ranges.
+/// Refresh direct files in changed directories, retaining other candidate ranges.
 namespace fpt
 
 priv fn direct_child(path: [u8], prefix: [u8]) -> bool {
@@ -21,7 +21,7 @@ priv fn patch_directory(root: std.bytes.Bytes, prefixed: bool, cache_path: str) 
     let data = std.sys.Fs.read(cache_path) catch { std.sys.IoError { .. } => return .None }
     let .Some(old) = parse_snapshot(data.view_of()) else { return .None }
     if !std.bytes.eq(old.stamps[0].2.view_of(), root.view_of()) { return .None }
-    let changed: std.bytes.Bytes = std.bytes.Bytes.new()
+    let dirty: Vec<std.bytes.Bytes> = []
     let stamps: Vec<(u8, u64, std.bytes.Bytes)> = []
     for (kind, mtime, path) in old.stamps {
         // Inherited ignore rules and topology changes need the full walker.
@@ -29,20 +29,59 @@ priv fn patch_directory(root: std.bytes.Bytes, prefixed: bool, cache_path: str) 
         let st = std.sys.Fs.stat_os(std.path.OsPath.from_bytes(path.view_of())) catch { std.sys.IoError { .. } => return .None }
         if !(st.kind is std.sys.FileKind.Dir) { return .None }
         if st.modified.ns.to_u64() != mtime {
-            if changed.len() != 0 { return .None }
-            changed = path.clone()
+            dirty.push(path.clone())
         }
         add_stamp(mut stamps, STAMP_DIR, path.view_of(), st.modified.ns)
     }
-    if changed.len() == 0 { return .None }
+    // Each shallow listing checks the stamped children. Bound that work
+    // on large checkouts where a full walk is cheaper.
+    if dirty.len() == 0 || dirty.len() > 32 { return .None }
+    let parents: Map<Vec<u8>, bool> = Map.new()
+    let fresh: Vec<std.bytes.Bytes> = []
+    for changed in dirty {
+        if !list_changed(root, changed, prefixed, stamps.view_of(), mut parents, mut fresh) { return .None }
+    }
+    // Direct files of a parent can interleave with a changed child subtree.
+    if dirty.len() > 1 {
+        fresh.sort_unstable_by(|a: std.bytes.Bytes, b: std.bytes.Bytes| -> Ordering {
+            if walk_before(a.view_of(), b.view_of()) { return Ordering.Less }
+            if walk_before(b.view_of(), a.view_of()) { return Ordering.Greater }
+            Ordering.Equal
+        })
+    }
+    let merged = Paths.new()
+    let j: u64 = 0
+    for i in 0..old.paths.len() {
+        let p = old.paths.get(i)
+        let cut = p.len
+        while cut > 0 && p[cut - 1] != '/' { cut -= 1 }
+        if parents.index_of_slice_opt(p[0..cut]) is .Some(_) { continue }
+        while j < fresh.len() && walk_before(fresh[j].view_of(), p) {
+            let _ = merged.push(fresh[j].view_of())
+            j += 1
+        }
+        let _ = merged.push(p)
+    }
+    while j < fresh.len() {
+        let _ = merged.push(fresh[j].view_of())
+        j += 1
+    }
+    publish_index(cache_path, stamps.view_of(), merged)
+    .Some(merged)
+}
+
+priv fn list_changed(root: std.bytes.Bytes, changed: std.bytes.Bytes, prefixed: bool,
+                     stamps: [(u8, u64, std.bytes.Bytes)], mut parents: Map<Vec<u8>, bool>,
+                     mut fresh: Vec<std.bytes.Bytes>) -> bool needs { std.sys.Fs, std.os.Libc }
+{
     for suffix in [".gitignore", ".ignore", ".git/info/exclude"] {
         let ip = if suffix == ".git/info/exclude" { join_bytes2(root.view_of(), suffix) } else { join_bytes2(changed.view_of(), suffix) }
-        if (std.sys.Fs.exists_os(std.path.OsPath.from_bytes(ip.view_of())) ?? true) { return .None }
+        if (std.sys.Fs.exists_os(std.path.OsPath.from_bytes(ip.view_of())) ?? true) { return false }
     }
     let abs_prefix = join_bytes2(changed.view_of(), b"")
     let root_prefix = join_bytes2(root.view_of(), b"")
     let abs = abs_prefix.view_of()
-    if abs.len < root_prefix.len() || !std.bytes.eq(abs[0..root_prefix.len()], root_prefix.view_of()) { return .None }
+    if abs.len < root_prefix.len() || !std.bytes.eq(abs[0..root_prefix.len()], root_prefix.view_of()) { return false }
     let prefix: [u8] = if prefixed { abs } else { abs[root_prefix.len()..abs.len] }
     let expected_dirs: u64 = 0
     for (_, _, path) in stamps {
@@ -51,34 +90,18 @@ priv fn patch_directory(root: std.bytes.Bytes, prefixed: bool, cache_path: str) 
     let opts = walk.RawOptions.new([changed.clone()])
     opts.max_depth = .Some(1u64)
     let w = walk.RawWalk.new(opts)
-    let fresh = Paths.new()
+    parents.insert(prefix.to_vec(), true)
     let dirs: u64 = 0
     while w.next() is .Some(entry) {
         if entry.kind is std.sys.FileKind.Dir { dirs += 1 }
         if entry.kind is std.sys.FileKind.File {
             let name = join_bytes2(prefix, entry.name.view_of())
-            let _ = fresh.push(name.view_of())
+            fresh.push(name)
         }
     }
     // Every old directory still exists, so any extra one requires descent.
-    if dirs != expected_dirs { return .None }
-    let merged = Paths.new()
-    let j: u64 = 0
-    for i in 0..old.paths.len() {
-        let p = old.paths.get(i)
-        if direct_child(p, prefix) { continue }
-        while j < fresh.len() && walk_before(fresh.get(j), p) {
-            let _ = merged.push(fresh.get(j))
-            j += 1
-        }
-        let _ = merged.push(p)
-    }
-    while j < fresh.len() {
-        let _ = merged.push(fresh.get(j))
-        j += 1
-    }
-    publish_index(cache_path, stamps.view_of(), merged)
-    .Some(merged)
+    if dirs != expected_dirs { return false }
+    true
 }
 
 pub fn refresh_index(root: std.bytes.Bytes, prefixed: bool, base: str) -> Paths
