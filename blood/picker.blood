@@ -30,7 +30,7 @@ pub struct PickerState {
 }
 
 priv fn picker_rank(paths: Paths, query: str, boosts: [u64]) -> Vec<Ranked> {
-    let hits = rank_boosted(paths, query, boosts)
+    let hits = picker_top(paths, query, boosts)
     if hits.len() > PICKER_HIT_CAP { hits.truncate(PICKER_HIT_CAP) }
     hits
 }

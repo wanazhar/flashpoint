@@ -33,7 +33,7 @@ pub fn rank_worker(paths: Paths, boosts: [u64], commands: std.sync.Channel<str>,
         let hits = if refine {
             rank_boosted_ids(paths, query, previous_ids.view_of(), boosts)
         } else {
-            rank_boosted(paths, query, boosts)
+            picker_top(paths, query, boosts)
         }
         let total: u64 = hits.len()
         let next_refinable: bool = total <= PICKER_HIT_CAP && query.len > 0

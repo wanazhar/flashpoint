@@ -53,3 +53,29 @@ test "only the current result ends fast picker polling" {
     assert !pending && dirty
     assert picker.hits()[0].index == 1
 }
+
+test "bounded picker agrees with exhaustive ranking including the overflow hit" {
+    for indexed in [true, false] {
+        let paths = if indexed { Paths.with_index_ties() } else { Paths.new() }
+        let boosts: Vec<u64> = []
+        for i in 0..2000u64 {
+            let name = std.bytes.Bytes.new()
+            name.push_str("src/main")
+            name.push_u64(2000u64 - i)
+            let _ = paths.push(name.view_of())
+            boosts.push(i % 13u64)
+        }
+        for query in ["", "src", "m1", "!missing", "nothing"] {
+            let full = rank_boosted(paths, query, boosts.view_of())
+            let top = picker_top(paths, query, boosts.view_of())
+            assert top.len() == std.num.min(full.len(), RANK_LIMIT)
+            for j in 0..top.len() {
+                assert top[j].index == full[j].index
+                assert top[j].score == full[j].score
+            }
+        }
+        let initial = picker_top(paths, "", [])
+        assert initial.len() == RANK_LIMIT
+        for i in 0..initial.len() { assert initial[i].index == i }
+    }
+}
