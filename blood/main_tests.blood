@@ -45,6 +45,9 @@ test "parse filter search and conflicting modes" {
     let bare_negation = parse_args_bytes(words(["--list", "-g", "!"]).view_of())?
     assert bare_negation.walk.excludes.len() == 1
     assert bare_negation.walk.includes.is_empty()
+    let iglob = parse_args_bytes(words(["--list", "--iglob", "*.RS", "--glob-case-insensitive", "!target"]).view_of())?
+    assert iglob.walk.includes_ci.len() == 1
+    assert iglob.walk.excludes_ci.len() == 1
 }
 
 test "path rendering preserves delimiters and JSON shapes" {

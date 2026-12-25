@@ -56,6 +56,7 @@ priv struct Cli {
     @cli.Command(short: "e", value_name: "EXT", help: "filter by extension, case-insensitive (repeatable)") extension: Vec<str>,
     @cli.Command(short: "E", alias: "glob-exclude", value_name: "GLOB", help: "exclude paths matching GLOB (repeatable)") exclude: Vec<str>,
     @cli.Command(short: "g", value_name: "GLOB", help: "include paths matching GLOB; !GLOB excludes (repeatable)") glob: Vec<str>,
+    @cli.Command(alias: "iglob", value_name: "GLOB", help: "case-insensitive include glob; !GLOB excludes (repeatable)") glob_case_insensitive: Vec<str>,
     @cli.Command(value_name: "GLOB", help: "add an inclusion glob (repeatable)") and_glob: Vec<str>,
     @cli.Command(value_name: "GLOB", help: "add an exclusion glob (repeatable)") no_glob: Vec<str>,
     @cli.Command(short: "0", alias: "null-data", help: "terminate output paths with NUL") null: bool,
@@ -154,6 +155,16 @@ pub fn parse_args_bytes(raw_args: [std.bytes.Bytes]) -> Options fails { Fault } 
         } else {
             validate_glob(pattern)?
             o.walk.includes.push(pattern.clone())
+        }
+    }
+    for pattern in c.glob_case_insensitive {
+        if pattern.starts_with("!") {
+            let exclude: str = pattern[1..pattern.len].clone()
+            validate_glob(exclude)?
+            o.walk.excludes_ci.push(exclude)
+        } else {
+            validate_glob(pattern)?
+            o.walk.includes_ci.push(pattern.clone())
         }
     }
     for pattern in c.and_glob {

@@ -8,11 +8,11 @@ priv const BASH_COMPLETION: str = "_fpt() {
     prev=\"$${COMP_WORDS[COMP_CWORD-1]}\"
     case \"$$prev\" in
         --completions) COMPREPLY=( $(compgen -W \"bash zsh fish\" -- \"$$cur\") ); return ;;
-        --filter|--grep|--fuzzy-grep|--max-depth|--type|--extension|--exclude|--glob|--and-glob|--no-glob) return ;;
+        --filter|--grep|--fuzzy-grep|--max-depth|--type|--extension|--exclude|--glob|--iglob|--glob-case-insensitive|--and-glob|--no-glob) return ;;
         -d|-t|-e|-E|-L|-g) return ;;
     esac
     if [[ \"$$cur\" == -* ]]; then
-        COMPREPLY=( $(compgen -W \"--help --version --list --files --filter --grep --fuzzy-grep --stdin --no-index --no-cache --index --refresh --forget --info --serve --git-status --hidden --no-ignore --max-depth --type --extension --exclude --glob --and-glob --no-glob --null --json-lines --completions -H -I -L -0 -d -t -e -E -g\" -- \"$$cur\") )
+        COMPREPLY=( $(compgen -W \"--help --version --list --files --filter --grep --fuzzy-grep --stdin --no-index --no-cache --index --refresh --forget --info --serve --git-status --hidden --no-ignore --max-depth --type --extension --exclude --glob --iglob --glob-case-insensitive --and-glob --no-glob --null --json-lines --completions -H -I -L -0 -d -t -e -E -g\" -- \"$$cur\") )
         return
     fi
     COMPREPLY=( $(compgen -f \"$$cur\") $(compgen -d \"$$cur\") )
@@ -21,7 +21,7 @@ complete -F _fpt fpt
 "
 
 priv const ZSH_COMPLETION: str = "#compdef fpt
-_arguments -S '(-h --help)'{-h,--help}'[print help]' '(-V --version)'{-V,--version}'[print version]' '--list[list files under a root]:root:_files -/' '--files[alias for --list]:root:_files -/' '--filter[fuzzy filter]:pattern:' '--grep[search file contents]:pattern:' '--fuzzy-grep[fuzzy content search]:pattern:' '--stdin[read candidates from stdin]' '--no-index[always walk the filesystem]' '--no-cache[disable result caches]' '--index[build or refresh the path index]:root:_files -/' '--refresh[rebuild the path index]:root:_files -/' '--forget[delete the path index]:root:_files -/' '--info[show path index freshness]:root:_files -/' '--serve[run the resident daemon]:root:_files -/' '(-H --hidden)'{-H,--hidden}'[include hidden files]' '(-I --no-ignore)'{-I,--no-ignore}'[ignore ignore files]' '(-d --max-depth)'{-d,--max-depth}'[maximum depth]:depth:' '(-t --type)'{-t,--type}'[file type]:type:(file dir symlink executable empty)' '(-L --follow)'{-L,--follow}'[follow symbolic links]' '(-e --extension)'{-e,--extension}'[extension]:extension:' '(-E --exclude)'{-E,--exclude}'[exclusion glob]:glob:' '(-g --glob)'{-g,--glob}'[inclusion glob]:glob:' '--and-glob[additional inclusion glob]:glob:' '--no-glob[additional exclusion glob]:glob:' '(-0 --null)'{-0,--null}'[NUL-separated output]' '--json-lines[JSON lines output]' '--completions[print shell completions]:shell:(bash zsh fish)' '*::path:_files'
+_arguments -S '(-h --help)'{-h,--help}'[print help]' '(-V --version)'{-V,--version}'[print version]' '--list[list files under a root]:root:_files -/' '--files[alias for --list]:root:_files -/' '--filter[fuzzy filter]:pattern:' '--grep[search file contents]:pattern:' '--fuzzy-grep[fuzzy content search]:pattern:' '--stdin[read candidates from stdin]' '--no-index[always walk the filesystem]' '--no-cache[disable result caches]' '--index[build or refresh the path index]:root:_files -/' '--refresh[rebuild the path index]:root:_files -/' '--forget[delete the path index]:root:_files -/' '--info[show path index freshness]:root:_files -/' '--serve[run the resident daemon]:root:_files -/' '(-H --hidden)'{-H,--hidden}'[include hidden files]' '(-I --no-ignore)'{-I,--no-ignore}'[ignore ignore files]' '(-d --max-depth)'{-d,--max-depth}'[maximum depth]:depth:' '(-t --type)'{-t,--type}'[file type]:type:(file dir symlink executable empty)' '(-L --follow)'{-L,--follow}'[follow symbolic links]' '(-e --extension)'{-e,--extension}'[extension]:extension:' '(-E --exclude)'{-E,--exclude}'[exclusion glob]:glob:' '(-g --glob)'{-g,--glob}'[inclusion glob]:glob:' '--iglob[case-insensitive include glob]:glob:' '--glob-case-insensitive[case-insensitive include glob]:glob:' '--and-glob[additional inclusion glob]:glob:' '--no-glob[additional exclusion glob]:glob:' '(-0 --null)'{-0,--null}'[NUL-separated output]' '--json-lines[JSON lines output]' '--completions[print shell completions]:shell:(bash zsh fish)' '*::path:_files'
 "
 
 priv const FISH_COMPLETION: str = "complete -c fpt -s h -l help -d 'print help'
@@ -48,6 +48,8 @@ complete -c fpt -s L -l follow -d 'follow symbolic links'
 complete -c fpt -s e -l extension -d 'extension'
 complete -c fpt -s E -l exclude -d 'exclusion glob'
 complete -c fpt -s g -l glob -d 'inclusion glob'
+complete -c fpt -l iglob -d 'case-insensitive include glob'
+complete -c fpt -l glob-case-insensitive -d 'case-insensitive include glob'
 complete -c fpt -l and-glob -d 'additional inclusion glob'
 complete -c fpt -l no-glob -d 'additional exclusion glob'
 complete -c fpt -s 0 -l null -d 'NUL-separated output'
@@ -56,7 +58,7 @@ complete -c fpt -l completions -d 'print shell completions' -xa 'bash zsh fish'
 complete -c fpt -f
 "
 
-priv const POWERSHELL_COMPLETION: str = "# fpt PowerShell completion\nRegister-ArgumentCompleter -Native -CommandName fpt -ScriptBlock {\n    param($$wordToComplete, $$commandAst, $$cursorPosition)\n    $$flags = @('--help', '--version', '--list', '--files', '--filter', '--grep', '--fuzzy-grep', '--stdin', '--no-index', '--no-cache', '--index', '--refresh', '--forget', '--info', '--serve', '--git-status', '--hidden', '--no-ignore', '--max-depth', '--type', '--extension', '--exclude', '--glob', '--and-glob', '--no-glob', '--follow', '--null', '--null-data', '--json-lines', '--completions', '-H', '-I', '-d', '-t', '-e', '-E', '-L', '-g', '-0')\n    $$flags | Where-Object { $$_ -like \"$$wordToComplete*\" } | ForEach-Object {\n        [System.Management.Automation.CompletionResult]::new($$_, $$_, 'ParameterName', $$_)\n    }\n}\n"
+priv const POWERSHELL_COMPLETION: str = "# fpt PowerShell completion\nRegister-ArgumentCompleter -Native -CommandName fpt -ScriptBlock {\n    param($$wordToComplete, $$commandAst, $$cursorPosition)\n    $$flags = @('--help', '--version', '--list', '--files', '--filter', '--grep', '--fuzzy-grep', '--stdin', '--no-index', '--no-cache', '--index', '--refresh', '--forget', '--info', '--serve', '--git-status', '--hidden', '--no-ignore', '--max-depth', '--type', '--extension', '--exclude', '--glob', '--iglob', '--glob-case-insensitive', '--and-glob', '--no-glob', '--follow', '--null', '--null-data', '--json-lines', '--completions', '-H', '-I', '-d', '-t', '-e', '-E', '-L', '-g', '-0')\n    $$flags | Where-Object { $$_ -like \"$$wordToComplete*\" } | ForEach-Object {\n        [System.Management.Automation.CompletionResult]::new($$_, $$_, 'ParameterName', $$_)\n    }\n}\n"
 
 pub fn completion_script(shell: str) -> Option<str> {
     match shell {

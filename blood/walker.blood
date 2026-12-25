@@ -16,7 +16,9 @@ pub struct WalkConfig {
     max_depth: Option<u64> = .None,
     extensions: Vec<str> = [],
     excludes: Vec<str> = [],
+    excludes_ci: Vec<str> = [],
     includes: Vec<str> = [],
+    includes_ci: Vec<str> = [],
     file_type: Option<FileType> = .None,
     follow_links: bool = false,
 }
@@ -27,7 +29,8 @@ pub fn WalkConfig.new() -> WalkConfig { WalkConfig {} }
 /// under it has the same candidate set as a fresh walk.
 pub fn WalkConfig.is_default(c: WalkConfig) -> bool {
     !c.hidden && !c.no_ignore && c.max_depth is .None
-        && c.extensions.len() == 0 && c.excludes.len() == 0 && c.includes.len() == 0
+        && c.extensions.len() == 0 && c.excludes.len() == 0 && c.excludes_ci.len() == 0
+        && c.includes.len() == 0 && c.includes_ci.len() == 0
         && c.file_type is .None && !c.follow_links
 }
 
@@ -131,22 +134,21 @@ priv fn extension_matches(name: [u8], extensions: [str]) -> bool {
 
 /// globset's CLI behavior: `*` and `?` may cross separators, and both the full
 /// candidate and its basename are tried. Patterns are independent, never ignore rules.
-priv fn glob_matches(pattern: str, candidate: [u8], name: [u8]) -> bool {
-    let opts = walk.GlobOptions { cross_separator: true }
+priv fn glob_matches(pattern: str, candidate: [u8], name: [u8], ignore_case: bool) -> bool {
+    let opts = walk.GlobOptions { cross_separator: true, case_insensitive: ignore_case }
     walk.glob_at_bytes_with(pattern, candidate, opts) || walk.glob_at_bytes_with(pattern, name, opts)
 }
 
-priv fn excluded(candidate: [u8], name: [u8], patterns: [str]) -> bool {
+priv fn excluded(candidate: [u8], name: [u8], patterns: [str], ignore_case: bool) -> bool {
     for pattern in patterns {
-        if pattern.len == 0 || glob_matches(pattern, candidate, name) { return true }
+        if pattern.len == 0 || glob_matches(pattern, candidate, name, ignore_case) { return true }
     }
     false
 }
 
-priv fn included(candidate: [u8], name: [u8], patterns: [str]) -> bool {
-    if patterns.len == 0 { return true }
+priv fn included(candidate: [u8], name: [u8], patterns: [str], ignore_case: bool) -> bool {
     for pattern in patterns {
-        if glob_matches(pattern, candidate, name) { return true }
+        if glob_matches(pattern, candidate, name, ignore_case) { return true }
     }
     false
 }
@@ -180,14 +182,17 @@ priv fn walk_into(root: std.bytes.Bytes, prefix_rel: std.bytes.Bytes, depth_base
             let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(entry.path.view_of())) catch { std.sys.IoError { .. } => continue }
             actual = st.kind
         }
-        if excluded(candidate.view_of(), entry.name.view_of(), config.excludes.view_of()) {
+        if excluded(candidate.view_of(), entry.name.view_of(), config.excludes.view_of(), false)
+            || excluded(candidate.view_of(), entry.name.view_of(), config.excludes_ci.view_of(), true) {
             if actual is std.sys.FileKind.Dir { blocked.push(ExcludedDir { rel: entry.rel.clone(), depth }) }
             continue
         }
         let is_dir: bool = actual is std.sys.FileKind.Dir
         if !is_dir {
             if !extension_matches(entry.name.view_of(), config.extensions.view_of()) { continue }
-            if !included(candidate.view_of(), entry.name.view_of(), config.includes.view_of()) { continue }
+            if (config.includes.len() > 0 || config.includes_ci.len() > 0)
+                && !included(candidate.view_of(), entry.name.view_of(), config.includes.view_of(), false)
+                && !included(candidate.view_of(), entry.name.view_of(), config.includes_ci.view_of(), true) { continue }
         }
         if config.follow_links {
             if entry.kind is std.sys.FileKind.Symlink && actual is std.sys.FileKind.Dir {

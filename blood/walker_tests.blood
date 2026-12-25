@@ -181,6 +181,13 @@ test "walk CLI globs cross directories and never reinclude exclusions" {
         assert ordinary.len() == 3
         assert !has_path(ordinary, b"!keep")
 
+        let ci = WalkConfig.new()
+        ci.includes_ci.push("SRC/*.RS")
+        assert collect(raw, ci, false).len() == 2
+        let ci_exclude = WalkConfig.new()
+        ci_exclude.excludes_ci.push("SRC")
+        assert collect(raw, ci_exclude, false).len() == 2
+
         let empty = WalkConfig.new()
         empty.excludes.push("")
         assert collect(raw, empty, false).len() == 0
