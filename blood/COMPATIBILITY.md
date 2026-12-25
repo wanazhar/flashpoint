@@ -43,3 +43,6 @@ Quantified regexes use iterative suffix matching with work proportional to
 token count times subject length and linear temporary storage in subject
 length. Oversized decimal repeat counts saturate and cannot match. Plain
 sequences use a cursor.
+
+Picker filters are part of the query. Backspace and Ctrl-U remove them.
+Ctrl-Space inserts a separator and plain Space still toggles selection.

@@ -91,7 +91,8 @@ fpt --completions SHELL    emit bash, zsh, fish, or PowerShell completions
 - `--mcp` runs a stdio MCP server exposing `find_files` and `grep` with
   cursor pagination and grep context lines.
 - The picker accepts `status:`, `*.ext`, and `/path/` query tokens and cycles
-  git status filters with `Ctrl-G`.
+  git status filters with `Ctrl-G` while retaining other terms. Use `Ctrl-Space`
+  to separate terms, Space to check a row and `Ctrl-U` to clear the query.
 - `--init bash|zsh|fish` emits path selection, history search, and completion
   shell integration snippets.
 - `--serve` serves ranked paths over a Unix socket from a validated snapshot
