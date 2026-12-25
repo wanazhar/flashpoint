@@ -38,6 +38,38 @@ def normalized_json(output):
     return sorted(rows, key=lambda row: json.dumps(row, sort_keys=True))
 
 
+def cache_regression(blood, directory):
+    """Refresh the shared index via another query before repeating a cached one."""
+    root = Path(directory, "tree")
+    root.mkdir()
+    env = dict(os.environ, XDG_CACHE_HOME=str(Path(directory, "cache")))
+    env.pop("FPT_NO_CACHE", None)
+
+    def search(pattern):
+        result = subprocess.run(
+            [blood, "--grep", pattern, "."], cwd=root, env=env,
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
+        )
+        return result.returncode, result.stdout
+
+    (root / "a").write_text("other\n")
+    if search("needle") != (1, b""):
+        return False
+    if not any(Path(directory, "cache/fpt/grep-v1").glob("*")):
+        return False
+    (root / "b").write_text("needle\n")
+    if search("other")[0] != 0 or search("needle") != (0, b"b:needle\n"):
+        return False
+
+    (root / "c").write_text("needle\n")
+    ignore = root / ".ignore"
+    ignore.write_text("c\n")
+    if search("needle") != (0, b"b:needle\n"):
+        return False
+    ignore.write_text("b\n")
+    return search("other")[0] == 0 and search("needle") == (0, b"c:needle\n")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--blood", required=True)
@@ -92,7 +124,12 @@ def main():
         errors += int(not same)
         print("PASS" if same else "FAIL", "mode conflict", conflict.returncode)
 
-    print(json.dumps({"errors": errors, "order_differences": order_differences, "work": len(CASES) + 2}))
+    with tempfile.TemporaryDirectory(prefix="fpt-cache-diff-") as directory:
+        same = cache_regression(blood, directory)
+        errors += int(not same)
+        print("PASS" if same else "FAIL", "grep cache after shared index refresh")
+
+    print(json.dumps({"errors": errors, "order_differences": order_differences, "work": len(CASES) + 3}))
     raise SystemExit(1 if errors else 0)
 
 
