@@ -1,0 +1,68 @@
+namespace fpt
+
+priv fn flat(input: [u8], query: str) -> std.bytes.Bytes {
+    let .Some(out) = filter_flat(input, query, false) else {
+        assert false
+        return std.bytes.Bytes.new()
+    }
+    out
+}
+
+test "flat filter matches fuzzy subsequences without dropping ASCII hits" {
+    let out = flat(b"src/main.rs\ns-r-c/m-a-i-n.txt\nsrc/readme.rs\nMAIN\n", "main")
+    assert std.bytes.eq(out.view_of(), b"src/main.rs\nMAIN\ns-r-c/m-a-i-n.txt\n")
+}
+
+test "flat filter skips blank lines and trims one trailing CR" {
+    let out = flat(b"\n\r\nabc\r\n\r\r\nabc\r\r\nzabc", "abc")
+    assert std.bytes.eq(out.view_of(), b"abc\nabc\r\nzabc\n")
+}
+
+test "flat filter uses ASCII smart case" {
+    let folded = flat(b"main.rs\nMain.rs\nMAIN.rs\n", "main")
+    assert std.bytes.eq(folded.view_of(), b"main.rs\nMain.rs\nMAIN.rs\n")
+    let sensitive = flat(b"Main.rs\nmain.rs\nMAIN.rs\n", "Main")
+    assert std.bytes.eq(sensitive.view_of(), b"Main.rs\n")
+}
+
+test "flat filter scores contiguous matches above scattered matches" {
+    let out = flat(b"a---b---c\na/b/c\nabc\n", "abc")
+    assert std.bytes.eq(out.view_of(), b"abc\na/b/c\na---b---c\n")
+}
+
+test "flat filter breaks equal scores by input order" {
+    let out = flat(b"z/a-b\ny/a-b\nx/a-b\n", "ab")
+    assert std.bytes.eq(out.view_of(), b"z/a-b\ny/a-b\nx/a-b\n")
+}
+
+test "flat filter renders NUL delimiters" {
+    let .Some(rendered) = filter_flat(b"a\nab\n", "a", true) else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(rendered.view_of(), b"a\0ab\0")
+}
+
+test "flat filter returns empty output on no match" {
+    let out = flat(b"src/main.rs\ndocs/readme.md\n", "zzz")
+    assert out.is_empty()
+}
+
+test "parallel flat filter matches serial output" {
+    provide { std.tasks.PoolTasks } {
+        let input = std.bytes.Bytes.new()
+        for i in 0..100_000 { input.push_str("src/main.rs\n") }
+        let serial = flat(input.view_of(), "main")
+        let .Some(parallel) = filter_flat_parallel(input.view_of(), "main", false) else {
+            assert false
+            return
+        }
+        assert std.bytes.eq(serial.view_of(), parallel.view_of())
+    }
+}
+
+test "flat filter leaves general queries to the general ranker" {
+    for query in ["", "two words", "white\tspace", "!main", "^src", "'main", "main$", "src\\main", "máin"] {
+        assert filter_flat(b"src/main.rs\n", query, false) is .None
+    }
+}

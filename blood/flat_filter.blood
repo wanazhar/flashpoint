@@ -1,0 +1,123 @@
+/// Flat stdin filtering for plain ASCII fuzzy queries, without a path arena.
+namespace fpt
+
+priv const FLAT_MATCH_SCORE: u64 = 16
+priv const FLAT_CONSECUTIVE_BONUS: u64 = 8
+priv const FLAT_BOUNDARY_BONUS: u64 = 4
+priv const FLAT_PARALLEL_MIN_BYTES: u64 = 1_048_576
+
+@derive(Copy)
+priv struct FlatHit {
+    start: u64,
+    len: u64,
+    score: u64,
+}
+
+@derive(Copy)
+priv struct FlatPart {
+    pos: u64,
+    stop: u64,
+}
+
+/// Return whether ASCII case folding applies, or none when general ranking is required.
+priv fn flat_query_fold(query: [u8]) -> Option<bool> {
+    if query.len == 0 { return .None }
+    let fold: bool = true
+    for b in query {
+        if b < 0x21 || b > 0x7e || b == '!' || b == '^' || b == '\'' || b == '$' || b == '\\' {
+            return .None
+        }
+        if b >= 'A' && b <= 'Z' { fold = false }
+    }
+    .Some(fold)
+}
+
+/// Match and score one line in a single greedy pass using optimized byte searches.
+priv fn flat_score(needle: [u8], fold: bool, text: [u8]) -> Option<u64> {
+    let at: u64 = 0
+    let previous_match: u64 = 0
+    let score: u64 = 0
+    for k in 0..needle.len {
+        let wanted: u8 = needle[k]
+        let pos: u64 = if fold && wanted >= 'a' && wanted <= 'z' {
+            std.bytes.find_byte2(text, at, text.len, wanted, wanted - 32u8)
+        } else {
+            std.bytes.find_byte(text, at, text.len, wanted)
+        }
+        if pos >= text.len { return .None }
+        score += FLAT_MATCH_SCORE
+        if k > 0 && pos == previous_match + 1 { score += FLAT_CONSECUTIVE_BONUS }
+        if pos == 0 || text[pos - 1] == '/' { score += FLAT_BOUNDARY_BONUS }
+        previous_match = pos
+        at = pos + 1
+    }
+    .Some(score)
+}
+
+priv fn flat_collect(input: [u8], needle: [u8], fold: bool, part: FlatPart) -> Vec<FlatHit> {
+    let hits: Vec<FlatHit> = []
+    let start: u64 = part.pos
+    while start < part.stop {
+        let newline: u64 = std.bytes.find_byte(input, start, part.stop, '\n')
+        let end: u64 = if newline > start && input[newline - 1] == '\r' { newline - 1 } else { newline }
+        if end > start {
+            if flat_score(needle, fold, input[start..end]) is .Some(score) {
+                hits.push(FlatHit { start, len: end - start, score })
+            }
+        }
+        start = newline + 1
+    }
+    hits
+}
+
+priv fn flat_render(input: [u8], mut hits: Vec<FlatHit>, null: bool) -> std.bytes.Bytes {
+    hits.sort_unstable_by(|a: FlatHit, b: FlatHit| -> Ordering {
+        if a.score != b.score { return b.score.cmp(a.score) }
+        a.start.cmp(b.start)
+    })
+    let out = std.bytes.Bytes.with_capacity(input.len)
+    for hit in hits {
+        out.push_bytes(input[hit.start..hit.start + hit.len])
+        out.push_byte(if null { 0u8 } else { '\n' })
+    }
+    out
+}
+
+/// Filter LF-delimited bytes directly and render hits by descending greedy score.
+/// Empty output means no match; none means the query needs the general ranker.
+pub fn filter_flat(input: [u8], query: str, null: bool) -> Option<std.bytes.Bytes> {
+    let q: [u8] = query
+    let .Some(fold) = flat_query_fold(q) else { return .None }
+    let hits = flat_collect(input, q, fold, FlatPart { pos: 0, stop: input.len })
+    .Some(flat_render(input, mut hits, null))
+}
+
+/// Parallel variant for large inputs. Chunk boundaries always follow LF, so every
+/// worker sees complete records and the final start offset preserves input-order ties.
+pub fn filter_flat_parallel(input: [u8], query: str, null: bool) -> Option<std.bytes.Bytes> needs { std.tasks.Tasks } {
+    if input.len < FLAT_PARALLEL_MIN_BYTES || std.tasks.Tasks.width() <= 1 {
+        return filter_flat(input, query, null)
+    }
+    let q: [u8] = query
+    let .Some(fold) = flat_query_fold(q) else { return .None }
+    let width: u64 = std.num.min(std.tasks.Tasks.width(), 8u64)
+    let parts: Vec<FlatPart> = []
+    let start: u64 = 0
+    for i in 1..width {
+        let target: u64 = input.len / width * i
+        if target < start { continue }
+        let at: u64 = std.bytes.find_byte(input, target, input.len, '\n')
+        if at == input.len { break }
+        parts.push(FlatPart { pos: start, stop: at + 1 })
+        start = at + 1
+    }
+    parts.push(FlatPart { pos: start, stop: input.len })
+    let runs = std.tasks.par_map(parts.view_of(), |part: FlatPart| -> Vec<FlatHit> {
+        flat_collect(input, q, fold, part)
+    })
+    let size: u64 = 0
+    for run in runs { size += run.len() }
+    let hits: Vec<FlatHit> = Vec.with_capacity(size)
+    for run in runs { hits.append_copy(run) }
+    .Some(flat_render(input, mut hits, null))
+}

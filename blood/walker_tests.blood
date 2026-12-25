@@ -1,0 +1,120 @@
+namespace fpt
+
+priv fn has_path(paths: Paths, want: [u8]) -> bool {
+    for i in 0..paths.len() {
+        if std.bytes.eq(paths.get(i), want) { return true }
+    }
+    false
+}
+
+priv fn make_fixture(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.join(root, ".git/info"))?
+    std.sys.Fs.make_dir_all(std.path.join(root, "sub/target"))?
+    std.sys.Fs.make_dir_all(std.path.join(root, "target/deep"))?
+    std.sys.Fs.make_dir_all(std.path.join(root, ".hidden"))?
+    for file in ["a.rs", "b.log", "sub/c.rs", "sub/c.log", "sub/target/f.rs", "target/deep/d.rs", ".hidden/h.rs"] {
+        std.sys.Fs.write(std.path.join(root, file), b"x")?
+    }
+    std.sys.Fs.write(std.path.join(root, ".gitignore"), b"*.log\n")?
+}
+
+test "walk honors hidden ignore depth extension include and exclude" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, walk.DarwinBulkSys } {
+        let tmp = std.r#test.TempDir.with_prefix("fpt-walk")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root: str = tmp.path()
+        make_fixture(root)?
+        let raw = std.bytes.Bytes.from_vec(std.bytes.of_str(root))
+
+        let plain = collect(raw, WalkConfig.new(), false)
+        assert plain.len() == 4
+        assert has_path(plain, b"a.rs")
+        assert has_path(plain, b"sub/c.rs")
+        assert has_path(plain, b"sub/target/f.rs")
+
+        let open = WalkConfig.new()
+        open.hidden = true
+        open.no_ignore = true
+        assert collect(raw, open, false).len() == 8
+
+        let shallow = WalkConfig.new()
+        shallow.max_depth = .Some(1)
+        assert collect(raw, shallow, false).len() == 1
+
+        let rust = WalkConfig.new()
+        rust.extensions.push("RS")
+        let only_rust = collect(raw, rust, false)
+        assert only_rust.len() == 4
+        assert !has_path(only_rust, b"b.log")
+
+        let filtered = WalkConfig.new()
+        filtered.excludes.push("target")
+        filtered.includes.push("*.rs")
+        let subset = collect(raw, filtered, false)
+        assert subset.len() == 2
+        assert has_path(subset, b"a.rs")
+        assert has_path(subset, b"sub/c.rs")
+
+        let prefixed = collect(raw, WalkConfig.new(), true)
+        assert has_path(prefixed, std.path.join(root, "a.rs"))
+    }
+}
+
+test "walk does not apply rgignore but keeps shared ignore files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, walk.DarwinBulkSys } {
+        let tmp = std.r#test.TempDir.with_prefix("fpt-ignore-tool")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root: str = tmp.path()
+        std.sys.Fs.make_dir_all(std.path.join(root, ".git/info"))?
+        std.sys.Fs.write(std.path.join(root, ".rgignore"), b"rg.rs\n")?
+        std.sys.Fs.write(std.path.join(root, ".ignore"), b"dot.rs\n")?
+        for file in ["rg.rs", "dot.rs", "keep.rs"] { std.sys.Fs.write(std.path.join(root, file), b"x")? }
+        let raw = std.bytes.Bytes.from_vec(std.bytes.of_str(root))
+        let paths = collect(raw, WalkConfig.new(), false)
+        assert paths.len() == 2
+        assert has_path(paths, b"rg.rs")
+        assert has_path(paths, b"keep.rs")
+        assert !has_path(paths, b"dot.rs")
+    }
+}
+
+test "walk CLI globs cross directories and never reinclude exclusions" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, walk.DarwinBulkSys } {
+        let tmp = std.r#test.TempDir.with_prefix("fpt-globs")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root: str = tmp.path()
+        std.sys.Fs.make_dir_all(std.path.join(root, "src/nested"))?
+        for file in ["keep", "!keep", "src/b.rs", "src/nested/a.rs"] {
+            std.sys.Fs.write(std.path.join(root, file), b"x")?
+        }
+        let raw = std.bytes.Bytes.from_vec(std.bytes.of_str(root))
+
+        let includes = WalkConfig.new()
+        includes.includes.push("src/*.rs")
+        let relative = collect(raw, includes, false)
+        assert relative.len() == 2
+        assert has_path(relative, b"src/b.rs")
+        assert has_path(relative, b"src/nested/a.rs")
+
+        let prefixed = collect(raw, includes, true)
+        assert prefixed.len() == 0
+        let rooted = WalkConfig.new()
+        rooted.includes.push(std.path.join(root, "src/*.rs"))
+        assert collect(raw, rooted, true).len() == 2
+
+        let never_reinclude = WalkConfig.new()
+        never_reinclude.excludes.push("*")
+        never_reinclude.excludes.push("!keep")
+        assert collect(raw, never_reinclude, false).len() == 0
+
+        let literal_bang = WalkConfig.new()
+        literal_bang.excludes.push("!keep")
+        let ordinary = collect(raw, literal_bang, false)
+        assert ordinary.len() == 3
+        assert !has_path(ordinary, b"!keep")
+
+        let empty = WalkConfig.new()
+        empty.excludes.push("")
+        assert collect(raw, empty, false).len() == 0
+    }
+}

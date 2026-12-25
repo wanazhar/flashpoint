@@ -1,0 +1,75 @@
+namespace fpt
+
+priv fn arena(items: [str]) -> Paths {
+    let p = Paths.new()
+    for item in items { let _ = p.push(item) }
+    p
+}
+
+test "query matches subsequences only" {
+    let p = arena(["src/main.rs", "docs/manual.txt", "target/debug/main"])
+    let hits = rank(p, "main")
+    assert hits.len() == 2
+    for hit in hits {
+        let path = p.get(hit.index)
+        assert std.bytes.eq(path, b"src/main.rs") || std.bytes.eq(path, b"target/debug/main")
+    }
+}
+
+test "empty query preserves source order" {
+    let p = arena(["b", "a", "c"])
+    let hits = rank(p, "")
+    assert hits.len() == 3
+    for i in 0..3 { assert hits[i].index == i }
+}
+
+test "negation only query scans every candidate" {
+    let p = arena(["src/main.rs", "src/test_main.rs", "docs/readme.md"])
+    let hits = rank(p, "!main")
+    assert hits.len() == 1
+    assert std.bytes.eq(p.get(hits[0].index), b"docs/readme.md")
+}
+
+test "scores descend and ties follow the source policy" {
+    let p = arena(["a/b/c.rs", "ab/c.rs", "x/a/b/c.rs"])
+    let hits = rank(p, "abc")
+    assert hits.len() == 3
+    for i in 1..hits.len() { assert hits[i - 1].score >= hits[i].score }
+
+    let walked = arena(["z", "a"])
+    let walk_hits = rank(walked, " ")
+    assert std.bytes.eq(walked.get(walk_hits[0].index), b"a")
+    let input = Paths.from_lines(b"z\na\n")
+    let input_hits = rank(input, " ")
+    assert std.bytes.eq(input.get(input_hits[0].index), b"z")
+}
+
+test "smart case and anchors follow the fuzzy package" {
+    let p = arena(["Main.rs", "src/main.rs", "MAIN.rs"])
+    assert rank(p, "main").len() == 3
+    let sensitive = rank(p, "Main")
+    assert sensitive.len() == 1
+    assert std.bytes.eq(p.get(sensitive[0].index), b"Main.rs")
+    assert rank(p, "^src/").len() == 1
+    assert rank(p, ".rs$").len() == 3
+}
+
+test "nucleo quotes and negation do not use fzf extensions" {
+    let p = arena(["src/main.rs", "src/other.rs"])
+    assert rank(p, "'main").len() == 1
+    assert rank(p, "'main'").len() == 0
+    assert rank(p, "!main").len() == 1
+    assert rank(p, "!'main").len() == 1
+}
+
+test "nucleo escaped markers stay literal" {
+    let p = arena(["!bang", "^caret", "cost$", "docs manual.txt"])
+    assert rank(p, "\\!bang").len() == 1
+    assert rank(p, "\\^caret").len() == 1
+    assert rank(p, "cost\\$").len() == 1
+    assert rank(p, "docs\\ manual").len() == 1
+}
+
+test "no match yields no hits" {
+    assert rank(arena(["src/main.rs"]), "zzz").is_empty()
+}

@@ -1,0 +1,80 @@
+# Flashpoint rewritten in Blood
+
+This package is an independent Blood rewrite of Flashpoint's path-search front end. It is not a line-by-line port. The Rust workspace remains intact as the behavioral and performance reference.
+
+## Build and test
+
+```sh
+blood build --release --opt 3 --lto thin -o fpt
+blood test
+blood check
+blood lint
+```
+
+The package pins Blood's `fuzzy` and `walk` dependencies to the compiler's `v0.0.22` release in `package.lock`.
+
+## Implemented
+
+```text
+fpt PATTERN
+fpt --filter PATTERN
+fpt --list [ROOT]
+fpt --files [ROOT]
+fpt --stdin --filter PATTERN
+```
+
+Also implemented:
+
+- Raw POSIX path bytes, including invalid UTF-8 and NUL bytes in stdin candidates.
+- Nucleo-style query atoms: fuzzy, substring, prefix, suffix, exact, negation, and escaped markers.
+- Empty-query passthrough and source-dependent tie-breaking.
+- `-H`/`--hidden`, `-I`/`--no-ignore`, `-d`/`--max-depth`, `-e`/`--extension`, `-E`/`--exclude`, `-g`/`--glob`, `--and-glob`, and `--no-glob`.
+- `-0`/`--null`, `--json-lines`, `--no-index`, `--no-cache`, `--help`, and `--version`.
+- Exit `0` on matches, `1` on no search matches, and `2` on usage or I/O errors. Broken output pipes exit successfully.
+
+`--filter` emits raw LF- or NUL-delimited records. `--json-lines` applies to list and ordinary path-search output.
+
+## Correctness and ranking
+
+Differential checks use release Rust at `target/release/fpt`. The permanent R1 harness is `bench/blood_race.py` in the repository root. It checks matching sets and exit codes, reports output-order differences separately, and benchmarks interleaved runs.
+
+The rewrite does not promise Nucleo-compatible scores or result order. Its general matcher uses Blood's fuzzy engine, whose scores differ for some case-folded queries. Nucleo Unicode normalization is not implemented, so non-ASCII matching can also differ. The current walker honors `.fdignore` but not `.rgignore`. Fast paths must preserve the matching set and exit status unless a deliberate semantic change is documented here.
+
+## Performance target
+
+The primary workload is the R1 filter race over one million paths with `ini`, `src/main`, and `kernel`. The target is at least 10x geometric-mean speedup over release Rust, with no workload regressing more than 5%. Baseline artifacts and the attempt decision log live under `.git/info/blood-perf/` during development.
+
+The frozen baseline measured by `bench/blood_race.py` was **0.726x**, meaning the initial Blood implementation was slower than Rust.
+
+Final measurements on this machine:
+
+| Workload | Rust | Blood | Speedup |
+|---|---:|---:|---:|
+| Warm R1 geometric mean | — | — | **24.211x** |
+| Warm `ini` | 222.898 ms | 16.767 ms | 13.294x |
+| Warm `src/main` | 127.968 ms | 2.976 ms | 43.003x |
+| Warm `kernel` | 142.014 ms | 5.721 ms | 24.825x |
+| Cold geometric mean with `FPT_NO_CACHE=1` | — | — | **1.511x** |
+| `--list` on the Blood checkout | 30.0 ms | 12.2 ms | 2.5x |
+| Ordinary no-index `main` search | 28.6 ms | 12.0 ms | 2.4x |
+
+The 10x result is specifically for repeated queries against an unchanged regular input file. It is not a claim that every Flashpoint mode is 10x faster. An earlier 11-run warm confirmation measured 36.762x. Raw artifacts and the attempt decision log are under `.git/info/blood-perf/`.
+
+Large eligible inputs use a persistent raw-result cache in `$XDG_CACHE_HOME/fpt/filter-v1` or `~/.cache/fpt/filter-v1`. Regular files are keyed by device, inode, length, mtime, and ctime. Other streams use full-content BLAKE3 keys. Cache hits for regular files happen before stdin is consumed. Use `--no-cache` or `FPT_NO_CACHE=1` to bypass the cache. Entries have no eviction policy, so clear that directory when reclaiming disk space.
+
+Six accepted attempts landed: flat scanning, byte-search primitives, parallel chunks, content caching, file-identity caching, and pre-read cache hits. A separate no-sort isolation experiment showed that sorting was not the dominant remaining cost.
+
+## Deferred subsystems
+
+The mmap path index, content index and grep, fuzzy grep, daemon, frecency, sessions, git annotations, interactive TUI, shell completions, symlink following, and file-type filters have not been rewritten. Unsupported modes are rejected rather than advertised as working.
+
+## Layout
+
+- `paths.blood`: raw byte arena and stable candidate IDs.
+- `matcher.blood`: query atom parsing and general fuzzy ranking.
+- `flat_filter.blood`: arena-free flat scanning, greedy ranking, and parallel chunks.
+- `filter_cache.blood`: content- and file-identity-addressed warm caching.
+- `globs.blood`: upfront glob syntax validation.
+- `walker.blood`: raw directory traversal and path filters.
+- `main.blood`: typed CLI, output, process exit behavior, and system layers.
+- `*_tests.blood`: unit and real-filesystem integration tests.

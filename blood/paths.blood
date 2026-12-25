@@ -1,0 +1,58 @@
+/// Raw candidate paths in one byte arena. Numeric IDs stay stable while ranking reorders hits.
+namespace fpt
+
+@derive(Copy)
+priv struct PathSpan {
+    off: u64,
+    len: u64,
+}
+
+pub struct Paths {
+    data: std.bytes.Bytes,
+    spans: Vec<PathSpan>,
+    index_ties: bool,
+}
+
+pub fn Paths.new() -> Paths {
+    Paths { data: std.bytes.Bytes.new(), spans: [], index_ties: false }
+}
+
+pub fn Paths.with_index_ties() -> Paths {
+    Paths { data: std.bytes.Bytes.new(), spans: [], index_ties: true }
+}
+
+pub fn Paths.len(p: Paths) -> u64 { p.spans.len() }
+pub fn Paths.total_bytes(p: Paths) -> u64 { p.data.len() }
+pub fn Paths.index_tie_break(p: Paths) -> bool { p.index_ties }
+
+pub fn Paths.push(mut p: Paths, path: [u8]) -> u64 {
+    let off: u64 = p.data.len()
+    p.data.push_bytes(path)
+    p.spans.push(PathSpan { off, len: path.len })
+    p.spans.len() - 1
+}
+
+pub fn Paths.get(p: Paths, index: u64) -> [u8] {
+    let span: PathSpan = p.spans[index]
+    p.data.view_of()[span.off..span.off + span.len]
+}
+
+priv fn Paths.push_line(mut p: Paths, data: [u8], start: u64, end: u64) {
+    let trimmed: u64 = if end > start && data[end - 1] == '\r' { end - 1 } else { end }
+    if trimmed > start { let _ = p.push(data[start..trimmed]) }
+}
+
+/// LF-delimited candidates with one trailing CR removed and empty lines dropped.
+/// Equal scores retain input order, matching fzf-compatible filter mode.
+pub fn Paths.from_lines(data: [u8]) -> Paths {
+    let p = Paths.with_index_ties()
+    let start: u64 = 0
+    for cursor in 0..data.len {
+        if data[cursor] == '\n' {
+            p.push_line(data, start, cursor)
+            start = cursor + 1
+        }
+    }
+    p.push_line(data, start, data.len)
+    p
+}

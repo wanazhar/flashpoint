@@ -1,0 +1,115 @@
+/// Lossless filesystem traversal and globset-style path filters for the Blood rewrite.
+namespace fpt
+
+pub struct WalkConfig {
+    hidden: bool = false,
+    no_ignore: bool = false,
+    max_depth: Option<u64> = .None,
+    extensions: Vec<str> = [],
+    excludes: Vec<str> = [],
+    includes: Vec<str> = [],
+}
+
+pub fn WalkConfig.new() -> WalkConfig { WalkConfig {} }
+
+priv struct ExcludedDir {
+    rel: std.bytes.Bytes,
+    depth: u64,
+}
+
+priv fn ascii_lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+priv fn eq_folded(a: [u8], b: [u8]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len {
+        if ascii_lower(a[i]) != ascii_lower(b[i]) { return false }
+    }
+    true
+}
+
+priv fn extension_of(name: [u8]) -> Option<[u8]> {
+    let base: u64 = 0
+    for i in 0..name.len {
+        if name[i] == '/' || name[i] == '\\' { base = i + 1 }
+    }
+    let i: u64 = name.len
+    while i > base {
+        i -= 1
+        if name[i] == '.' {
+            if i == base { return .None }
+            return .Some(name[i + 1..name.len])
+        }
+    }
+    .None
+}
+
+priv fn extension_matches(name: [u8], extensions: [str]) -> bool {
+    if extensions.len == 0 { return true }
+    let .Some(actual) = extension_of(name) else { return false }
+    for configured in extensions {
+        let start: u64 = 0
+        while start < configured.len && configured.byte(start) == '.' { start += 1 }
+        if eq_folded(actual, configured[start..configured.len]) { return true }
+    }
+    false
+}
+
+/// globset's CLI behavior: `*` and `?` may cross separators, and both the full
+/// candidate and its basename are tried. Patterns are independent, never ignore rules.
+priv fn glob_matches(pattern: str, candidate: [u8], name: [u8]) -> bool {
+    let opts = walk.GlobOptions { cross_separator: true }
+    walk.glob_at_bytes_with(pattern, candidate, opts) || walk.glob_at_bytes_with(pattern, name, opts)
+}
+
+priv fn excluded(candidate: [u8], name: [u8], patterns: [str]) -> bool {
+    for pattern in patterns {
+        if pattern.len == 0 || glob_matches(pattern, candidate, name) { return true }
+    }
+    false
+}
+
+priv fn included(candidate: [u8], name: [u8], patterns: [str]) -> bool {
+    if patterns.len == 0 { return true }
+    for pattern in patterns {
+        if glob_matches(pattern, candidate, name) { return true }
+    }
+    false
+}
+
+/// Collect regular files. Explicit-root listings match and emit the prefixed path;
+/// ordinary searches match and emit root-relative paths.
+pub fn collect(root: std.bytes.Bytes, config: WalkConfig, prefixed: bool) -> Paths
+    needs { std.sys.Fs, std.os.Libc, walk.DarwinBulkSys }
+{
+    let roots: Vec<std.bytes.Bytes> = [root.clone()]
+    let opts = walk.RawOptions.new(roots)
+    opts.hidden = config.hidden
+    opts.no_ignore = config.no_ignore
+    opts.max_depth = config.max_depth
+    // Flashpoint shares .ignore and .gitignore, but does not register ripgrep's private file.
+    opts.tool = walk.ToolIgnore.FdIgnore
+    let w = walk.RawWalk.new(opts)
+    let paths = Paths.new()
+    let blocked: Vec<ExcludedDir> = []
+    while w.next() is .Some(entry) {
+        while blocked.len() > 0 && entry.depth <= blocked[blocked.len() - 1].depth {
+            blocked.truncate(blocked.len() - 1)
+        }
+        if blocked.len() > 0 { continue }
+
+        let candidate: [u8] = if prefixed { entry.path.view_of() } else { entry.rel.view_of() }
+        if excluded(candidate, entry.name.view_of(), config.excludes.view_of()) {
+            if entry.kind is std.sys.FileKind.Dir {
+                blocked.push(ExcludedDir { rel: entry.rel.clone(), depth: entry.depth })
+            }
+            continue
+        }
+        if !(entry.kind is std.sys.FileKind.File) { continue }
+        if !extension_matches(entry.name.view_of(), config.extensions.view_of()) { continue }
+        if !included(candidate, entry.name.view_of(), config.includes.view_of()) { continue }
+        let _ = paths.push(candidate)
+    }
+    paths
+}

@@ -1,0 +1,149 @@
+namespace fpt
+
+priv fn cache_test_input() -> std.bytes.Bytes {
+    let input = std.bytes.Bytes.with_capacity(1_048_576)
+    input.push_str("src/main.rs\nMain.rs\n")
+    while input.len() < 1_048_576 { input.push_str("zzzzzzzzzzzz\n") }
+    input
+}
+
+priv fn cached(input: [u8], query: str, null: bool, root: str) -> std.bytes.Bytes needs { std.tasks.Tasks, std.sys.Fs } {
+    let .Some(out) = filter_flat_cached(input, query, null, root) else {
+        assert false
+        return std.bytes.Bytes.new()
+    }
+    out
+}
+
+priv fn uncached(input: [u8], query: str, null: bool) -> std.bytes.Bytes needs { std.tasks.Tasks } {
+    let .Some(out) = filter_flat_parallel(input, query, null) else {
+        assert false
+        return std.bytes.Bytes.new()
+    }
+    out
+}
+
+test "flat filter cache misses then returns raw cached output on a hit" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let input = cache_test_input()
+        let miss = cached(input.view_of(), "main", false, "/cache")
+        let expected = uncached(input.view_of(), "main", false)
+        assert std.bytes.eq(miss.view_of(), expected.view_of())
+        let entries = std.sys.Fs.list("/cache")?
+        assert entries.len() == 1u64
+        assert entries[0].name.len() == 64u64
+        let path = std.path.join("/cache", entries[0].name)
+        std.sys.Fs.write_atomic(path, b"served-from-cache\n")?
+        let hit = cached(input.view_of(), "main", false, "/cache")
+        assert std.bytes.eq(hit.view_of(), b"served-from-cache\n")
+    }
+}
+
+test "flat filter cache changed input uses a new key" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let input = cache_test_input()
+        let _ = cached(input.view_of(), "main", false, "/cache")
+        let entries = std.sys.Fs.list("/cache")?
+        assert entries.len() == 1u64
+        let old_path = std.path.join("/cache", entries[0].name)
+        std.sys.Fs.write_atomic(old_path, b"stale-input-result\n")?
+        input.push_str("src/MAIN.RS\n")
+        let changed = cached(input.view_of(), "main", false, "/cache")
+        let expected = uncached(input.view_of(), "main", false)
+        assert std.bytes.eq(changed.view_of(), expected.view_of())
+        assert !std.bytes.eq(changed.view_of(), b"stale-input-result\n")
+        assert std.sys.Fs.list("/cache")?.len() == 2u64
+    }
+}
+
+test "flat filter cache separates query and null keys" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let input = cache_test_input()
+        let folded = cached(input.view_of(), "main", false, "/cache")
+        let sensitive = cached(input.view_of(), "Main", false, "/cache")
+        let nul = cached(input.view_of(), "main", true, "/cache")
+        assert std.bytes.eq(folded.view_of(), b"src/main.rs\nMain.rs\n")
+        assert std.bytes.eq(sensitive.view_of(), b"Main.rs\n")
+        assert std.bytes.eq(nul.view_of(), b"src/main.rs\0Main.rs\0")
+        assert std.sys.Fs.list("/cache")?.len() == 3u64
+    }
+}
+
+test "flat filter cache bypasses small inputs" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let out = cached(b"src/main.rs\n", "main", false, "/cache")
+        assert std.bytes.eq(out.view_of(), b"src/main.rs\n")
+        assert !std.sys.Fs.exists("/cache")?
+    }
+}
+
+test "flat filter cache bypasses general queries" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let input = cache_test_input()
+        for query in ["", "two words", "white\tspace", "!main", "^src", "'main", "main$", "src\\main", "máin"] {
+            assert filter_flat_cached(input.view_of(), query, false, "/cache") is .None
+        }
+        assert !std.sys.Fs.exists("/cache")?
+    }
+}
+
+test "flat filter cache read and atomic publish failures fall back" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let input = cache_test_input()
+        let _ = cached(input.view_of(), "main", false, "/seed")
+        let entries = std.sys.Fs.list("/seed")?
+        assert entries.len() == 1u64
+        let blocked_path = std.path.join("/blocked", entries[0].name)
+        std.sys.Fs.make_dir_all(blocked_path)?
+        let out = cached(input.view_of(), "main", false, "/blocked")
+        let expected = uncached(input.view_of(), "main", false)
+        assert std.bytes.eq(out.view_of(), expected.view_of())
+        assert std.sys.Fs.stat(blocked_path)?.kind is std.sys.FileKind.Dir
+    }
+}
+
+test "flat filter cache file versions get distinct identities" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let input = cache_test_input()
+        let before = FilterFileStamp { dev: 1, ino: 2, len: 3, mtime_sec: 4, mtime_nsec: 5, ctime_sec: 6, ctime_nsec: 7 }
+        let after = FilterFileStamp { dev: 1, ino: 2, len: 3, mtime_sec: 4, mtime_nsec: 5, ctime_sec: 6, ctime_nsec: 8 }
+        let first = filter_flat_cached_with_stamp(input.view_of(), "main", false, .Some(before), "/cache")
+        assert first is .Some(_)
+        assert std.sys.Fs.list("/cache")?.len() == 1u64
+        let changed = filter_flat_cached_with_stamp(input.view_of(), "main", false, .Some(after), "/cache")
+        assert changed is .Some(_)
+        assert std.sys.Fs.list("/cache")?.len() == 2u64
+    }
+}
+
+test "regular file cache can hit before reading stdin" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let input = cache_test_input()
+        let stamp = FilterFileStamp { dev: 1, ino: 2, len: input.len(), mtime_sec: 4, mtime_nsec: 5, ctime_sec: 6, ctime_nsec: 7 }
+        assert filter_cache_read("main", false, .Some(stamp), "/cache") is .None
+        let computed = filter_flat_cached_with_stamp(input.view_of(), "main", false, .Some(stamp), "/cache")
+        assert computed is .Some(_)
+        let .Some(hit_bytes) = filter_cache_read("main", false, .Some(stamp), "/cache") else {
+            assert false
+            return
+        }
+        let .Some(computed_bytes) = computed else {
+            assert false
+            return
+        }
+        assert std.bytes.eq(hit_bytes.view_of(), computed_bytes.view_of())
+        let changed = FilterFileStamp { dev: 1, ino: 2, len: input.len(), mtime_sec: 4, mtime_nsec: 5, ctime_sec: 6, ctime_nsec: 8 }
+        assert filter_cache_read("main", false, .Some(changed), "/cache") is .None
+    }
+}
+
+test "flat filter cache directory creation failure falls back" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.write("/cache-file", b"not-a-directory")?
+        let input = cache_test_input()
+        let out = cached(input.view_of(), "main", false, "/cache-file")
+        let expected = uncached(input.view_of(), "main", false)
+        assert std.bytes.eq(out.view_of(), expected.view_of())
+        assert std.sys.Fs.read("/cache-file")? == b"not-a-directory"
+    }
+}

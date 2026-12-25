@@ -1,0 +1,62 @@
+namespace fpt
+
+priv fn words(items: [str]) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = Vec.with_capacity(items.len)
+    for item in items { out.push(std.bytes.Bytes.from_vec(std.bytes.of_str(item))) }
+    out
+}
+
+test "parse list mode with raw root and walk options" {
+    let argv = words(["--list", "-H", "-I", "-d", "2", "-e", "RS", "-E", "target", "root"])
+    let opts = parse_args_bytes(argv.view_of())?
+    assert opts.mode is RunMode.List
+    assert opts.root_given
+    assert std.bytes.eq(opts.root.view_of(), b"root")
+    assert opts.walk.hidden && opts.walk.no_ignore
+    assert opts.walk.max_depth == .Some(2)
+    assert opts.walk.extensions.len() == 1
+    assert opts.walk.excludes.len() == 1
+}
+
+test "parse filter search and conflicting modes" {
+    let filter = parse_args_bytes(words(["--filter", "main", "--stdin", "--null"]).view_of())?
+    assert filter.mode is RunMode.Filter { query: "main" }
+    assert filter.stdin && filter.null
+
+    let search = parse_args_bytes(words(["main", "--json-lines", "--no-cache"]).view_of())?
+    assert search.mode is RunMode.Search { query: "main" }
+    assert search.json_lines
+    assert search.no_cache
+
+    let conflict = try parse_args_bytes(words(["--list", "--filter", "main"]).view_of())
+    assert conflict.is_err()
+    let extra = try parse_args_bytes(words(["one", "two"]).view_of())
+    assert extra.is_err()
+    let bad_exclude = try parse_args_bytes(words(["--list", "-E", "a["]).view_of())
+    assert bad_exclude.is_err()
+    let bad_include = try parse_args_bytes(words(["--list", "-g", "a["]).view_of())
+    assert bad_include.is_err()
+    let bad_posix = try parse_args_bytes(words(["--list", "-E", "[[:alpha:]"]).view_of())
+    assert bad_posix.is_err()
+    let bare_negation = parse_args_bytes(words(["--list", "-g", "!"]).view_of())?
+    assert bare_negation.walk.excludes.len() == 1
+    assert bare_negation.walk.includes.is_empty()
+}
+
+test "path rendering preserves delimiters and JSON shapes" {
+    let paths = Paths.from_lines(b"a.rs\nb.rs\n")
+    assert std.bytes.eq(render_all(paths, false, true).view_of(), b"a.rs\0b.rs\0")
+    assert std.bytes.eq(render_all(paths, true, false).view_of(), b"{\"text\":\"a.rs\"}\n{\"text\":\"b.rs\"}\n")
+
+    let hits = rank(paths, "a")
+    assert std.bytes.eq(render_ranked(paths, hits.view_of(), true, false).view_of(), b"{\"text\":\"a.rs\",\"git\":\"\"}\n")
+}
+
+test "usage describes only implemented path modes" {
+    let help = usage_text()
+    assert help.contains("--filter")
+    assert help.contains("--list")
+    assert help.contains("--json-lines")
+    assert !help.contains("--serve")
+    assert !help.contains("--fuzzy-grep")
+}

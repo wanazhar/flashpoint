@@ -1,0 +1,295 @@
+/// `fpt`: the first Blood-native slice of Flashpoint's path finder.
+/// Raw-byte walking, fuzzy path search, stdin filtering, JSON lines, and NUL output.
+namespace fpt
+
+pub const VERSION_TRIPLE: str = "0.1.0"
+pub const VERSION: str = "fpt ${VERSION_TRIPLE}"
+pub const ABOUT: str = "fpt ${VERSION_TRIPLE} — fuzzy file finder, rewritten in Blood"
+
+pub enum Fault {
+    Help,
+    Version,
+    Completion { script: str },
+    Usage { message: str },
+}
+
+pub enum RunMode {
+    Empty,
+    List,
+    Filter { query: str },
+    Search { query: str },
+}
+
+pub struct Options {
+    mode: RunMode = .Empty,
+    root: std.bytes.Bytes = std.bytes.Bytes.new(),
+    root_given: bool = false,
+    walk: WalkConfig = WalkConfig.new(),
+    stdin: bool = false,
+    null: bool = false,
+    json_lines: bool = false,
+    no_cache: bool = false,
+}
+
+@derive(cli.Command)
+priv struct Cli {
+    @cli.Command(alias: "files", help: "list every searchable file under ROOT") list: bool,
+    @cli.Command(value_name: "PATTERN", help: "filter candidates from stdin, or search the cwd on a TTY") filter: Option<str>,
+    @cli.Command(help: "force filter mode to read candidates from stdin") stdin: bool,
+    @cli.Command(help: "always walk instead of using an index (the only mode currently rewritten)") no_index: bool,
+    @cli.Command(short: "H", help: "include hidden files and directories") hidden: bool,
+    @cli.Command(short: "I", alias: "unrestricted", help: "do not read ignore files") no_ignore: bool,
+    @cli.Command(short: "d", value_name: "DEPTH", help: "maximum directory depth") max_depth: Option<u64>,
+    @cli.Command(short: "e", value_name: "EXT", help: "filter by extension, case-insensitive (repeatable)") extension: Vec<str>,
+    @cli.Command(short: "E", alias: "glob-exclude", value_name: "GLOB", help: "exclude paths matching GLOB (repeatable)") exclude: Vec<str>,
+    @cli.Command(short: "g", value_name: "GLOB", help: "include paths matching GLOB; !GLOB excludes (repeatable)") glob: Vec<str>,
+    @cli.Command(value_name: "GLOB", help: "add an inclusion glob (repeatable)") and_glob: Vec<str>,
+    @cli.Command(value_name: "GLOB", help: "add an exclusion glob (repeatable)") no_glob: Vec<str>,
+    @cli.Command(short: "0", alias: "null-data", help: "terminate output paths with NUL") null: bool,
+    @cli.Command(help: "emit path results as JSON lines") json_lines: bool,
+    @cli.Command(help: "disable the warm filter-result cache") no_cache: bool,
+    @cli.Command(positional: true, value_name: "ARG", help: "PATTERN for search, or ROOT for --list") args: Vec<cli.RawOperand>,
+}
+
+priv fn command_spec() -> cli.Spec {
+    let spec: cli.Spec = cli.root("fpt", ABOUT.clone())
+    cli.Command.spec<Cli>(mut spec, cli.ROOT_CMD)
+    cli.with_version(move spec, VERSION)
+}
+
+pub fn usage_text() -> str {
+    cli.help(command_spec(), cli.ROOT_CMD, cli.HelpLevel.Long)
+}
+
+priv fn operand_text(op: cli.RawOperand) -> str fails { Fault } {
+    try {
+        std.bytes.to_str(op.path.view_of())?
+    } catch {
+        std.Malformed { .. } => fail Fault.Usage { message: "fpt: the search pattern is not valid UTF-8" },
+    }
+}
+
+priv fn validate_glob(pattern: str) fails { Fault } {
+    if glob_syntax_error(pattern) is .Some(why) {
+        fail Fault.Usage { message: "fpt: invalid glob '$pattern': $why" }
+    }
+}
+
+pub fn parse_args_bytes(raw_args: [std.bytes.Bytes]) -> Options fails { Fault } {
+    let c: Cli = try {
+        let m: cli.Matches = cli.matches_bytes(command_spec(), raw_args)?
+        cli.Command.decode<Cli>(m, cli.ROOT_CMD)?
+    } catch {
+        cli.Usage { kind, message, .. } => fail match kind {
+            .Version => Fault.Version,
+            .Help { .. } => Fault.Help,
+            .Completion { .. } => Fault.Completion { script: message },
+            .Error { .. } => Fault.Usage { message },
+        },
+    }
+    if c.list && c.filter.is_some() {
+        fail Fault.Usage { message: "fpt: --list and --filter cannot be used together" }
+    }
+    if c.args.len() > 1 {
+        fail Fault.Usage { message: "fpt: expected at most one PATTERN or ROOT" }
+    }
+    if c.filter.is_some() && c.args.len() > 0 {
+        fail Fault.Usage { message: "fpt: --filter takes its pattern as the option value" }
+    }
+
+    let o = Options {}
+    o.root = std.bytes.Bytes.from_vec(std.bytes.of_str("."))
+    o.stdin = c.stdin
+    o.null = c.null
+    o.json_lines = c.json_lines
+    o.no_cache = c.no_cache
+    o.walk.hidden = c.hidden
+    o.walk.no_ignore = c.no_ignore
+    o.walk.max_depth = c.max_depth
+    o.walk.extensions = c.extension
+    for pattern in c.exclude {
+        validate_glob(pattern)?
+        o.walk.excludes.push(pattern.clone())
+    }
+    for pattern in c.no_glob {
+        validate_glob(pattern)?
+        o.walk.excludes.push(pattern.clone())
+    }
+    for pattern in c.glob {
+        if pattern.starts_with("!") {
+            let exclude: str = pattern[1..pattern.len].clone()
+            validate_glob(exclude)?
+            o.walk.excludes.push(exclude)
+        } else {
+            validate_glob(pattern)?
+            o.walk.includes.push(pattern.clone())
+        }
+    }
+    for pattern in c.and_glob {
+        validate_glob(pattern)?
+        o.walk.includes.push(pattern.clone())
+    }
+
+    if c.list {
+        o.mode = .List
+        if c.args.len() == 1 {
+            o.root = std.bytes.Bytes.from_vec(c.args[0].path.view_of().to_vec())
+            o.root_given = true
+        }
+    } else if c.filter is .Some(query) {
+        o.mode = .Filter { query }
+    } else if c.args.len() == 1 {
+        o.mode = .Search { query: operand_text(c.args[0].clone())? }
+    }
+    o
+}
+
+priv fn append_json_record(mut out: std.bytes.Bytes, path: [u8], with_git: bool) {
+    let text: str = std.text.from_utf8_lossy(path)
+    out.push_str("{\"text\":")
+    out.push_str(std.json.encode(text))
+    if with_git { out.push_str(",\"git\":\"\"") }
+    out.push_str("}\n")
+}
+
+priv fn append_record(mut out: std.bytes.Bytes, path: [u8], json: bool, with_git: bool, null: bool) {
+    if json {
+        append_json_record(mut out, path, with_git)
+    } else {
+        out.push_bytes(path)
+        out.push_byte(if null { 0u8 } else { '\n' })
+    }
+}
+
+priv fn render_all(paths: Paths, json: bool, null: bool) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(paths.total_bytes() + paths.len())
+    for i in 0..paths.len() { append_record(mut out, paths.get(i), json, false, null) }
+    out
+}
+
+priv fn render_ranked(paths: Paths, hits: [fuzzy.Ranked], json: bool, null: bool) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(paths.total_bytes() + hits.len)
+    for hit in hits { append_record(mut out, paths.get(hit.index), json, true, null) }
+    out
+}
+
+priv fn read_stdin() -> std.bytes.Bytes needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let input = std.bytes.Bytes.with_capacity(std.io.STDOUT_BUFFER_BYTES)
+    while std.sys.Stdio.read_in(mut input)? > 0 {}
+    input
+}
+
+priv fn cache_root(opts: Options) -> str needs { std.sys.Env } {
+    if opts.no_cache || std.sys.Env.var("FPT_NO_CACHE").is_some() { return "" }
+    let base: str = match std.sys.Env.var("XDG_CACHE_HOME") {
+        .Some(path) if path.len > 0 => path,
+        _ => {
+            let home: str = std.sys.Env.var("HOME") ?? ""
+            if home.len == 0 { return "" }
+            std.path.join(home, ".cache")
+        },
+    }
+    std.path.join(base, "fpt/filter-v1")
+}
+
+priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc, walk.DarwinBulkSys }
+    fails { Fault, std.sys.IoError }
+{
+    match opts.mode {
+        RunMode.List => {
+            if opts.root_given {
+                let st: std.sys.Stat = try {
+                    walk.raw_root_stat(opts.root.view_of())?
+                } catch {
+                    std.sys.IoError { .. } => fail Fault.Usage { message: "fpt: ${std.text.from_utf8_lossy(opts.root.view_of())}: not a directory" },
+                }
+                if !(st.kind is std.sys.FileKind.Dir) {
+                    fail Fault.Usage { message: "fpt: ${std.text.from_utf8_lossy(opts.root.view_of())}: not a directory" }
+                }
+            }
+            let paths = collect(opts.root, opts.walk, opts.root_given)
+            out.push_bytes(render_all(paths, opts.json_lines, opts.null).view_of())
+            0
+        },
+        RunMode.Search { query } => {
+            let paths = collect(opts.root, opts.walk, false)
+            let hits = rank(paths, query)
+            let found: bool = hits.len() > 0
+            out.push_bytes(render_ranked(paths, hits.view_of(), opts.json_lines, opts.null).view_of())
+            if found { 0 } else { 1 }
+        },
+        RunMode.Filter { query } => {
+            if opts.stdin || !std.sys.Stdio.is_tty(0) {
+                let cache_dir = cache_root(opts)
+                let before = filter_stdin_stamp()
+                if filter_cache_read(query, opts.null, before, cache_dir) is .Some(rendered) {
+                    let found: bool = rendered.len() > 0
+                    out.push_bytes(rendered.view_of())
+                    if found { 0 } else { 1 }
+                } else {
+                    let input = read_stdin()?
+                    let after = filter_stdin_stamp()
+                    if filter_flat_cached_with_stamp(input.view_of(), query, opts.null, after, cache_dir) is .Some(rendered) {
+                        let found: bool = rendered.len() > 0
+                        out.push_bytes(rendered.view_of())
+                        if found { 0 } else { 1 }
+                    } else {
+                        let paths = Paths.from_lines(input.view_of())
+                        let hits = rank(paths, query)
+                        let found: bool = hits.len() > 0
+                        out.push_bytes(render_ranked(paths, hits.view_of(), false, opts.null).view_of())
+                        if found { 0 } else { 1 }
+                    }
+                }
+            } else {
+                let paths = collect(opts.root, opts.walk, false)
+                let hits = rank(paths, query)
+                let found: bool = hits.len() > 0
+                out.push_bytes(render_ranked(paths, hits.view_of(), opts.json_lines, opts.null).view_of())
+                if found { 0 } else { 1 }
+            }
+        },
+        RunMode.Empty => {
+            if std.sys.Stdio.is_tty(0) {
+                fail Fault.Usage { message: "fpt: interactive mode is not rewritten yet; pass a PATTERN or pipe candidates" }
+            }
+            let input = read_stdin()?
+            let paths = Paths.from_lines(input.view_of())
+            out.push_bytes(render_all(paths, false, opts.null).view_of())
+            0
+        },
+    }
+}
+
+priv fn write_quiet_epipe(bytes: [u8]) -> u8 needs { std.sys.Stdio } {
+    try {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(bytes)?
+        0
+    } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("fpt: stdout: $kind"); 2 },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.os.Argv, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys } {
+        std.sys.Process.ignore_sigpipe()
+        let raw_args: Vec<std.bytes.Bytes> = std.os.args_bytes()
+        try {
+            let opts: Options = parse_args_bytes(raw_args.view_of())?
+            let out = std.bytes.Bytes.with_capacity(std.io.STDOUT_BUFFER_BYTES)
+            let code: u8 = execute(opts, mut out)?
+            if out.len() > 0 {
+                let write_code: u8 = write_quiet_epipe(out.view_of())
+                if write_code != 0 { return write_code }
+            }
+            code
+        } catch {
+            Fault.Help => write_quiet_epipe(usage_text()),
+            Fault.Version => write_quiet_epipe("$VERSION\n"),
+            Fault.Completion { script } => write_quiet_epipe(script),
+            Fault.Usage { message } => { std.sys.Stdio.eprintln(message.trim_end()); 2 },
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("fpt: $path: $kind"); 2 },
+        }
+    }
+}

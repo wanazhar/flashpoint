@@ -1,0 +1,30 @@
+namespace fpt
+
+test "paths push and get round trip" {
+    let p = Paths.new()
+    assert p.push(b"src/main.rs") == 0
+    assert p.push(b"docs/readme.md") == 1
+    assert p.push(b"") == 2
+    assert p.len() == 3
+    assert std.bytes.eq(p.get(0), b"src/main.rs")
+    assert std.bytes.eq(p.get(1), b"docs/readme.md")
+    assert std.bytes.eq(p.get(2), b"")
+    assert p.total_bytes() == 25
+    assert !p.index_tie_break()
+}
+
+test "paths from lines trims CR and drops blanks" {
+    let p = Paths.from_lines(b"a/b.rs\r\n\nc.rs\nd\n")
+    assert p.len() == 3
+    assert std.bytes.eq(p.get(0), b"a/b.rs")
+    assert std.bytes.eq(p.get(1), b"c.rs")
+    assert std.bytes.eq(p.get(2), b"d")
+    assert p.index_tie_break()
+}
+
+test "paths preserve invalid UTF-8 NUL and empty input" {
+    let p = Paths.from_lines(b"\r\nraw-\xff-0\0name\n")
+    assert p.len() == 1
+    assert std.bytes.eq(p.get(0), b"raw-\xff-0\0name")
+    assert Paths.from_lines(b"").len() == 0
+}

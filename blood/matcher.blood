@@ -1,0 +1,140 @@
+/// Nucleo-compatible query atoms over Blood's Smith-Waterman fuzzy engine.
+namespace fpt
+
+@derive(Copy)
+priv enum AtomKind {
+    Fuzzy,
+    Substring,
+    Prefix,
+    Postfix,
+    Exact,
+}
+
+@derive(Copy)
+priv struct AtomToken {
+    start: u64,
+    end: u64,
+}
+
+priv struct CompiledTerm {
+    kind: AtomKind,
+    negate: bool,
+    text: str,
+    slot: fuzzy.AnchorSlot,
+}
+
+/// Split only on unescaped ASCII spaces, matching nucleo_matcher::pattern_atoms.
+priv fn next_atom(query: str, at: u64) -> Option<AtomToken> {
+    let start: u64 = at
+    while start < query.len && query.byte(start) == ' ' { start += 1 }
+    if start >= query.len { return .None }
+    let i: u64 = start
+    let escaped: bool = false
+    while i < query.len {
+        let b: u8 = query.byte(i)
+        if b == ' ' && !escaped { break }
+        escaped = b == '\\'
+        i += 1
+    }
+    .Some(AtomToken { start, end: i })
+}
+
+/// Parse one Nucleo atom. In particular, paired quotes have no special meaning,
+/// and negated plain terms are substring matches rather than inverse-fuzzy matches.
+priv fn parse_atom(query: str, token: AtomToken) -> Option<CompiledTerm> {
+    let lo: u64 = token.start
+    let hi: u64 = token.end
+    let negate: bool = false
+    let kind: AtomKind = .Fuzzy
+
+    if lo < hi && query.byte(lo) == '!' {
+        negate = true
+        lo += 1
+    } else if lo + 1 < hi && query.byte(lo) == '\\' && query.byte(lo + 1) == '!' {
+        lo += 1
+    }
+
+    if lo < hi && query.byte(lo) == '^' {
+        kind = .Prefix
+        lo += 1
+    } else if lo < hi && query.byte(lo) == '\'' {
+        kind = .Substring
+        lo += 1
+    } else if lo + 1 < hi && query.byte(lo) == '\\' && (query.byte(lo + 1) == '^' || query.byte(lo + 1) == '\'') {
+        lo += 1
+    }
+
+    let append_dollar: bool = false
+    if hi - lo >= 2 && query.byte(hi - 2) == '\\' && query.byte(hi - 1) == '$' {
+        append_dollar = true
+        hi -= 2
+    } else if hi > lo && query.byte(hi - 1) == '$' {
+        kind = if kind is .Fuzzy { .Postfix } else { .Exact }
+        hi -= 1
+    }
+    if negate && kind is .Fuzzy { kind = .Substring }
+    if lo >= hi && !append_dollar { return .None }
+
+    let text: str = std.text.replace(query[lo..hi].clone(), "\\ ", " ")
+    if append_dollar { text.push("$") }
+    if text.len == 0 { return .None }
+    let fold: fuzzy.CaseFold = fuzzy.fold_of(.Smart, text)
+    .Some(CompiledTerm { kind, negate, text: text.clone(), slot: fuzzy.AnchorSlot.new(text, fold) })
+}
+
+priv fn compile_terms(query: str) -> Vec<CompiledTerm> {
+    let out: Vec<CompiledTerm> = []
+    let at: u64 = 0
+    while next_atom(query, at) is .Some(token) {
+        at = token.end
+        if parse_atom(query, token) is .Some(term) { out.push(term) }
+    }
+    out
+}
+
+priv fn score_term(mut m: fuzzy.Matcher, term: CompiledTerm, path: [u8]) -> Option<i64> {
+    if term.kind is AtomKind.Fuzzy { return m.score_only(term.text, path) }
+    let anchor: fuzzy.Anchor = match term.kind {
+        AtomKind.Substring => fuzzy.Anchor.Exact,
+        AtomKind.Prefix => fuzzy.Anchor.Prefix,
+        AtomKind.Postfix => fuzzy.Anchor.Suffix,
+        AtomKind.Exact => fuzzy.Anchor.Whole,
+        AtomKind.Fuzzy => fuzzy.Anchor.Exact,
+    }
+    m.anchored_score(term.slot, path, anchor)
+}
+
+/// Score descending, then source order for stdin and unsigned path bytes for walks.
+/// An actually empty query preserves source order without invoking the scorer.
+pub fn rank(paths: Paths, query: str) -> Vec<fuzzy.Ranked> {
+    let out: Vec<fuzzy.Ranked> = []
+    if query.len == 0 {
+        for i in 0..paths.len() { out.push(fuzzy.Ranked { index: i, score: 0 }) }
+        return out
+    }
+    let terms: Vec<CompiledTerm> = compile_terms(query)
+    let m = fuzzy.Matcher.new(.Smart)
+    for i in 0..paths.len() {
+        let path: [u8] = paths.get(i)
+        let keep: bool = true
+        let score: i64 = 0
+        for term in terms {
+            let hit: Option<i64> = score_term(mut m, term, path)
+            if term.negate {
+                if hit.is_some() { keep = false; break }
+            } else if hit is .Some(value) {
+                score += value
+            } else {
+                keep = false
+                break
+            }
+        }
+        if keep { out.push(fuzzy.Ranked { index: i, score }) }
+    }
+    out.sort_unstable_by(|a: fuzzy.Ranked, b: fuzzy.Ranked| -> Ordering {
+        if a.score != b.score { return b.score.cmp(a.score) }
+        if paths.index_tie_break() { return a.index.cmp(b.index) }
+        std.bytes.cmp(paths.get(a.index), paths.get(b.index))
+    })
+    out
+}

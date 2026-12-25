@@ -1,0 +1,99 @@
+/// Upfront glob validation matching the malformed patterns rejected by globset.
+namespace fpt
+
+priv fn glob_class_end(text: str, open: u64) -> (u64, Option<str>) {
+    let n: u64 = text.len
+    let j: u64 = open + 1
+    if j < n && (text.byte(j) == '!' || text.byte(j) == '^') { j += 1 }
+    let first: bool = true
+    while j < n {
+        let c: u8 = text.byte(j)
+        if !first && c == ']' { return (j + 1, .None) }
+        if c == '[' && j + 1 < n && text.byte(j + 1) == ':' {
+            let k: u64 = j + 2
+            let found: bool = false
+            let close: u64 = 0
+            while k + 1 < n {
+                if text.byte(k) == ':' && text.byte(k + 1) == ']' {
+                    close = k + 2
+                    found = true
+                    break
+                }
+                k += 1
+            }
+            if found {
+                if close < n {
+                    j = close
+                    first = false
+                    continue
+                }
+                return (n, .Some("unclosed character class; missing ']'"))
+            }
+        }
+        let v: u64 = c.to_u64()
+        if c == '\\' && j + 1 < n {
+            v = text.byte(j + 1).to_u64()
+            j += 2
+        } else {
+            j += 1
+        }
+        first = false
+        if j < n && text.byte(j) == '-' && j + 1 < n && text.byte(j + 1) != ']' {
+            j += 1
+            let w: u64 = 0
+            let took: bool = false
+            if j < n {
+                if text.byte(j) == '\\' && j + 1 < n {
+                    w = text.byte(j + 1).to_u64()
+                    took = true
+                    j += 2
+                } else {
+                    w = text.byte(j).to_u64()
+                    took = true
+                    j += 1
+                }
+            }
+            if took && w < v {
+                let lo: str = std.text.from_utf8_lossy([v.to_u8()])
+                let hi: str = std.text.from_utf8_lossy([w.to_u8()])
+                return (j, .Some("invalid range; '$lo' > '$hi'"))
+            }
+        }
+    }
+    (n, .Some("unclosed character class; missing ']'"))
+}
+
+/// The first syntax error in a glob, or `None` when the walker can read it.
+pub fn glob_syntax_error(text: str) -> Option<str> {
+    let n: u64 = text.len
+    let braces: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let c: u8 = text.byte(i)
+        if c == '\\' {
+            i += if i + 1 < n { 2 } else { 1 }
+            continue
+        }
+        if c == '{' {
+            braces += 1
+            i += 1
+            continue
+        }
+        if c == '}' {
+            if braces == 0 { return .Some("unopened alternate group; missing '{'") }
+            braces -= 1
+            i += 1
+            continue
+        }
+        if c == '[' {
+            match glob_class_end(text, i) {
+                (end, .Some(why)) => return .Some(why),
+                (end, .None) => i = end,
+            }
+            continue
+        }
+        i += 1
+    }
+    if braces > 0 { return .Some("unclosed alternate group; missing '}'") }
+    .None
+}

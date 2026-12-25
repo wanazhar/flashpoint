@@ -1,0 +1,7 @@
+Package {
+    name: "fpt"
+    version: "0.1.0"
+    entry: "fpt.main"
+    deps: [Dep { name: "fuzzy", source: .Blood }, Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }]
+    ffi: Ffi {}
+}

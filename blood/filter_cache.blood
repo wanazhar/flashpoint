@@ -1,0 +1,99 @@
+/// Content- and file-identity-addressed warm caching for large flat stdin filter results.
+namespace fpt
+
+priv const FILTER_CACHE_MIN_BYTES: u64 = 1_048_576
+priv const FILTER_CACHE_SCHEMA: str = "fpt.flat-filter-cache.v2\0"
+
+@derive(Copy)
+pub struct FilterFileStamp {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime_sec: i64,
+    mtime_nsec: i64,
+    ctime_sec: i64,
+    ctime_nsec: i64,
+}
+
+/// Identify a regular stdin file without reading its contents. Other stream kinds
+/// return `None` and retain full-content hashing.
+pub fn filter_stdin_stamp() -> Option<FilterFileStamp> needs { std.os.Libc } {
+    let fd: std.os.Fd = std.os.from_raw(0)
+    let result: Result<std.sys.CStat, std.os.Errno> = try { .Ok(fd.fstat()?) } catch { e => .Err(e) }
+    let _ = std.os.into_raw(move fd)
+    let .Ok(st) = result else { return .None }
+    let meta: std.sys.Stat = std.sys.stat_meta(st)
+    if !(meta.kind is std.sys.FileKind.File) { return .None }
+    let mtime: std.os.Timespec = std.sys.stat_mtime(st)
+    let ctime: std.os.Timespec = std.sys.stat_ctime(st)
+    .Some(FilterFileStamp {
+        dev: std.sys.stat_dev(st), ino: std.sys.stat_ino(st), len: meta.len,
+        mtime_sec: mtime.sec, mtime_nsec: mtime.nsec,
+        ctime_sec: ctime.sec, ctime_nsec: ctime.nsec,
+    })
+}
+
+/// Keep this predicate identical to flat_query_fold's acceptance rules.
+priv fn filter_cache_query_eligible(query: [u8]) -> bool {
+    if query.len == 0 { return false }
+    for b in query {
+        if b < 0x21 || b > 0x7e || b == '!' || b == '^' || b == '\'' || b == '$' || b == '\\' {
+            return false
+        }
+    }
+    true
+}
+
+priv fn filter_cache_path(input: [u8], query: str, null: bool, stamp: Option<FilterFileStamp>, cache_root: str) -> str {
+    let hasher = std.hash.Blake3.new()
+    hasher.update(FILTER_CACHE_SCHEMA)
+    let null_tag: [u8; 1] = [if null { 1u8 } else { 0u8 }]
+    hasher.update(null_tag)
+    hasher.update(query)
+    let separator: [u8; 1] = [0u8]
+    hasher.update(separator)
+    match stamp {
+        .Some(s) => {
+            let identity: str = "${s.dev}:${s.ino}:${s.len}:${s.mtime_sec}:${s.mtime_nsec}:${s.ctime_sec}:${s.ctime_nsec}"
+            hasher.update(identity)
+        },
+        .None => hasher.update(input),
+    }
+    std.path.join(cache_root, std.enc.hex_32(hasher.finish()))
+}
+
+/// Read a regular-file cache entry before stdin is consumed. `None` means that the
+/// caller must read the stream and compute, while `Some` may hold an empty no-match result.
+pub fn filter_cache_read(query: str, null: bool, stamp: Option<FilterFileStamp>, cache_root: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+    let .Some(s) = stamp else { return .None }
+    if cache_root.len == 0 || s.len < FILTER_CACHE_MIN_BYTES || !filter_cache_query_eligible(query) { return .None }
+    let path = filter_cache_path(b"", query, null, stamp, cache_root)
+    let cached: Result<Vec<u8>, std.sys.IoError> = try { .Ok(std.sys.Fs.read(path)?) } catch { e => .Err(e) }
+    match cached {
+        .Ok(bytes) => .Some(std.bytes.Bytes.from_vec(move bytes)),
+        .Err(_) => .None,
+    }
+}
+
+/// Filter through the flat parallel implementation, using a raw-output cache for large
+/// eligible inputs. Cache I/O failures are misses and never displace normal computation.
+pub fn filter_flat_cached_with_stamp(input: [u8], query: str, null: bool, stamp: Option<FilterFileStamp>, cache_root: str) -> Option<std.bytes.Bytes> needs { std.tasks.Tasks, std.sys.Fs } {
+    if cache_root.len == 0 || input.len < FILTER_CACHE_MIN_BYTES || !filter_cache_query_eligible(query) {
+        return filter_flat_parallel(input, query, null)
+    }
+    let path = filter_cache_path(input, query, null, stamp, cache_root)
+    let cached: Result<Vec<u8>, std.sys.IoError> = try { .Ok(std.sys.Fs.read(path)?) } catch { e => .Err(e) }
+    match cached {
+        .Ok(bytes) => return .Some(std.bytes.Bytes.from_vec(move bytes)),
+        .Err(_) => {},
+    }
+    let .Some(out) = filter_flat_parallel(input, query, null) else { return .None }
+    std.sys.Fs.make_dir_all(cache_root) ?? return .Some(out)
+    std.sys.Fs.write_atomic(path, out.view_of()) ?? return .Some(out)
+    .Some(out)
+}
+
+/// Stream-backed entry point. With no file stamp it hashes the complete input.
+priv fn filter_flat_cached(input: [u8], query: str, null: bool, cache_root: str) -> Option<std.bytes.Bytes> needs { std.tasks.Tasks, std.sys.Fs } {
+    filter_flat_cached_with_stamp(input, query, null, .None, cache_root)
+}

@@ -41,6 +41,18 @@ fpt --git-status           # show git status suffixes (M=modified, S=staged, ?=u
 
     cargo build --release
 
+## Blood rewrite
+
+An independent Blood rewrite lives in [`blood/`](blood/). It currently supports ordinary fuzzy path queries, `--filter`, `--list`/`--files`, walk filters, raw non-UTF-8 paths, NUL output, and JSON lines. Build it with:
+
+```sh
+cd blood
+blood build -o fpt
+blood test
+```
+
+The Rust workspace remains the behavioral and performance reference. On the one-million-path R1 filter race, the Blood rewrite measured **24.211x geometric-mean speedup on warm regular-file cache hits** and **1.511x with caching disabled**. Listing and ordinary no-index search measured 2.5x and 2.4x respectively. The rewrite does not yet include indexes, content search, the daemon, frecency, or the TUI. See [`blood/README.md`](blood/README.md) for the benchmark details and compatibility boundary.
+
 ## Installation
 
     ./install.sh       # installs to ~/.local/bin by default
