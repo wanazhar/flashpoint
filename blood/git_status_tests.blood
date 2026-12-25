@@ -53,9 +53,9 @@ priv fn synthetic_index(name: str, size: u32, sha: [u8; 20]) -> std.bytes.Bytes 
     out.push_byte(((name.len >> 8u64) & 15u64).to_u8())
     out.push_byte((name.len & 255u64).to_u8())
     out.push_str(name)
-    let total: u64 = out.len()
+    let total: u64 = out.len() - 12
     let padded: u64 = ((total + 8u64) / 8u64) * 8u64
-    while out.len() < padded { out.push_byte(0u8) }
+    while out.len() < padded + 12 { out.push_byte(0u8) }
     out
 }
 
@@ -151,5 +151,26 @@ test "native git annotations detect clean modified deleted and untracked files" 
         // A brand-new index entry absent from HEAD is staged.
         let added = git_annotations(root, names.view_of())
         assert added[1] is GitStatus.Staged
+    }
+}
+
+test "pack parsing rejects truncated indexes and incomplete deltas" {
+    let sha: [u8; 20] = [0; 20]
+    assert find_pack_offset(b"\xfftOc\x00\x00\x00\x02", sha) is .None
+    assert pack_varint(b"\x80", 0) is .None
+    assert git_delta_apply(b"abc", b"\x03\x01\x02ab") is .None
+    assert git_delta_apply(b"abc", b"\x03\x02\x01a") is .None
+    assert git_delta_apply(b"abc", b"\x03\x01\x91\x01") is .None
+    assert git_delta_apply(b"abc", b"\x03\x00\x00") is .None
+    let result = git_delta_apply(b"abc", b"\x03\x03\x91\x01\x02\x01d") ?? []
+    assert std.bytes.eq(result.view_of(), b"bcd")
+}
+
+test "incomplete Git indexes cannot manufacture deletions" {
+    let sha: [u8; 20] = [0; 20]
+    let index = synthetic_index("abc", 0, sha)
+    assert parse_git_index(index.view_of()) is .Some(_)
+    for cut in 0..index.len() {
+        assert parse_git_index(index.view_of()[0..cut]) is .None
     }
 }

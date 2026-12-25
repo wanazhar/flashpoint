@@ -179,3 +179,7 @@ Explicit `--changed`, `--status staged` and `--status deleted` searches
 also discover missing tracked paths under the search root. A staged
 deletion displays as `D` and matches all three. Plain searches and the
 picker continue to offer existing paths.
+
+The grouped regex compiler accepts up to 64 nested groups and 65,536
+expanded syntax nodes. Expressions beyond these bounds return no matches.
+Git object lookup stops beyond 64 pack delta links or 128 tree levels.

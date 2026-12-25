@@ -17,6 +17,11 @@ def verify(binary, root):
 
     check("a*" * 80 + "b", b"a" * 8192 + b"\n", b"")
     check("a{" + "9" * 500 + "}", b"aaa\n", b"")
+    check("(" * 4000 + "a" + ")" * 4000, b"a\n", b"")
+    check("((a{256}){256}){256}", b"a\n", b"")
+    check("(a){5,2}", b"aaaaa\n", b"")
+    check("(a)\\" + "9" * 500, b"aa\n", b"")
+    check(r"(?P<café>a)\k<café>", b"aa\n", b"aa\n")
     deep = b"a" * 12000 + b"b\n"
     check("a" * 12000 + ".", deep, deep)
     data = (b"nope\n" * 15000 + b"aaaab\n") * 3

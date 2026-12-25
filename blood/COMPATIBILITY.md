@@ -50,3 +50,8 @@ Ctrl-Space inserts a separator and plain Space still toggles selection.
 Git deletion discovery applies to explicit changed, staged and deleted
 path searches. Missing tracked names respect hidden, depth, extension
 and glob options. Tracked deletions remain visible despite ignore rules.
+
+Grouped regex patterns with reversed repeat bounds, more than 64 nested
+groups or more than 65,536 expanded syntax nodes produce no matches.
+Git annotations skip malformed indexes. Native object traversal limits
+pack delta chains to 64 links and tree descent to 128 levels.

@@ -278,17 +278,14 @@ priv fn node_atom(move tok: Tok) -> Node {
 }
 
 priv fn parse_group_name(pattern: str, start: u64) -> (str, u64) {
-    let out: str = ""
-    let i: u64 = start
-    while i < pattern.len && pattern.byte(i) != '>' {
-        out.push_byte(pattern.byte(i))
-        i += 1u64
-    }
+    let i = start
+    while i < pattern.len && pattern.byte(i) != '>' { i += 1 }
+    let out = pattern[start..i].clone()
     if i < pattern.len && pattern.byte(i) == '>' { i += 1u64 }
     (out, i)
 }
 
-priv fn parse_piece(pattern: str, start: u64) -> (Node, u64) {
+priv fn parse_piece(pattern: str, start: u64, depth: u64) -> (Node, u64) {
     let i: u64 = start
     let b: u8 = pattern.byte(i)
     if b == '\\' && i + 1u64 < pattern.len {
@@ -297,7 +294,8 @@ priv fn parse_piece(pattern: str, start: u64) -> (Node, u64) {
             let num: u64 = 0u64
             let mut_j: u64 = i + 1u64
             while mut_j < pattern.len && pattern.byte(mut_j) >= '0' && pattern.byte(mut_j) <= '9' {
-                num = num * 10u64 + (pattern.byte(mut_j) - '0').to_u64()
+                let digit = (pattern.byte(mut_j) - '0').to_u64()
+                num = if num > (u64.MAX - digit) / 10 { u64.MAX } else { num * 10 + digit }
                 mut_j += 1u64
             }
             return (Node { kind: .Backref, tok: atom(.Lit), kids: [], min: num, max: num, name: "" }, mut_j)
@@ -350,7 +348,11 @@ priv fn parse_piece(pattern: str, start: u64) -> (Node, u64) {
                 }
             }
         }
-        let (inner, after) = parse_alt(pattern, mut_i)
+        if depth >= 64 {
+            // Mark the complete expression invalid before descending any further.
+            return (Node { kind: .Repeat, tok: atom(.Lit), kids: [], min: 1, max: 0, name: "" }, pattern.len)
+        }
+        let (inner, after) = parse_alt(pattern, mut_i, depth + 1)
         mut_i = after
         if mut_i < pattern.len && pattern.byte(mut_i) == ')' { mut_i += 1u64 }
         i = mut_i
@@ -375,13 +377,13 @@ priv fn parse_piece(pattern: str, start: u64) -> (Node, u64) {
     (Node { kind: .Repeat, tok: atom(.Lit), kids: kid, min: minv, max: maxv, name: "" }, afterq)
 }
 
-priv fn parse_seq(pattern: str, start: u64) -> (Node, u64) {
+priv fn parse_seq(pattern: str, start: u64, depth: u64) -> (Node, u64) {
     let kids: Vec<Node> = []
     let i: u64 = start
     while i < pattern.len {
         let b: u8 = pattern.byte(i)
         if b == ')' || b == '|' { break }
-        let (piece, next) = parse_piece(pattern, i)
+        let (piece, next) = parse_piece(pattern, i, depth)
         kids.push(piece)
         i = next
     }
@@ -392,11 +394,11 @@ priv fn parse_seq(pattern: str, start: u64) -> (Node, u64) {
     (Node { kind: .Seq, tok: atom(.Lit), kids, min: 1u64, max: 1u64, name: "" }, i)
 }
 
-priv fn parse_alt(pattern: str, start: u64) -> (Node, u64) {
+priv fn parse_alt(pattern: str, start: u64, depth: u64) -> (Node, u64) {
     let branches: Vec<Node> = []
     let i: u64 = start
     loop {
-        let (seq_node, next) = parse_seq(pattern, i)
+        let (seq_node, next) = parse_seq(pattern, i, depth)
         branches.push(seq_node)
         i = next
         if i < pattern.len && pattern.byte(i) == '|' {
@@ -664,8 +666,35 @@ priv fn compile_sub_node(node: Node, ignore_case: bool) -> Regex {
     Regex { alts: [], ignore_case, literals: lits, all_literal: false, first_lit: Option.None {}, prog, tokens: toks, nfa: true, start: frag.start, groups: group_count[0], subs, names, has_backref: node_has_backref(node), fixed_len: fixed }
 }
 
+// Count expanded nodes before cloning repeats or computing fixed widths.
+priv const MAX_EXPANDED_NODES: u64 = 65536
+
+priv fn expanded_nodes(node: Node) -> u64 {
+    let count: u64 = 1
+    if node.kind is NodeKind.Repeat {
+        if node.max < node.min || node.min > 256 || (node.max != u64.MAX && node.max - node.min > 256) {
+            return MAX_EXPANDED_NODES + 1
+        }
+        let copies = if node.max == u64.MAX { node.min + 1 } else { node.max }
+        let child = expanded_nodes(node.kids[0])
+        if child > MAX_EXPANDED_NODES { return child }
+        return count + copies * child
+    }
+    for kid in node.kids {
+        count += expanded_nodes(kid)
+        if count > MAX_EXPANDED_NODES { break }
+    }
+    count
+}
+
 priv fn compile_nfa(pattern: str, ignore_case: bool) -> Regex {
-    let (parsed_root, _) = parse_alt(pattern, 0u64)
+    let (parsed_root, _) = parse_alt(pattern, 0u64, 0u64)
+    if expanded_nodes(parsed_root) > MAX_EXPANDED_NODES {
+        // Same non-matching behavior as unsupported counted repetitions.
+        let fail_prog: Vec<Inst> = [Inst { kind: .Fail, tok: 0, x: 0, y: 0 }]
+        return Regex { alts: [], ignore_case, literals: [], all_literal: false, first_lit: .None,
+            prog: fail_prog, tokens: [], nfa: true, start: 0, groups: 0, subs: [], names: [], has_backref: false, fixed_len: -1 }
+    }
     let counter: Vec<u64> = [0u64]
     let names: Vec<(str, u64)> = []
     let assigned = assign_groups(move parsed_root, mut counter, mut names)
