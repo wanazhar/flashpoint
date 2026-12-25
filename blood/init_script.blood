@@ -1,0 +1,9 @@
+/// Static shell integration snippets for fuzzy path widgets.
+namespace fpt
+
+pub fn shell_init_script(shell: str) -> Option<str> {
+    if shell == "bash" { return .Some("_fpt_pick_path() {\n    local cur=\"$${READLINE_LINE}\"\n    local selected\n    selected=\"$$(fpt --list 2>/dev/null | fpt --filter \"$$cur\" 2>/dev/null | head -n 1)\"\n    if [ -n \"$$selected\" ]; then\n        READLINE_LINE=\"$$selected\"\n        READLINE_POINT=$${#READLINE_LINE}\n    fi\n}\nbind -x '\"\\C-t\": _fpt_pick_path'\n") }
+    if shell == "zsh" { return .Some("_fpt_pick_path() {\n    local selected\n    selected=\"$$(fpt --list 2>/dev/null | fpt --filter \"$${BUFFER}\" 2>/dev/null | head -n 1)\"\n    if [ -n \"$$selected\" ]; then\n        BUFFER=\"$$selected\"\n        CURSOR=$${#BUFFER}\n        zle redisplay\n    fi\n}\nzle -N _fpt_pick_path\nbindkey '^T' _fpt_pick_path\n") }
+    if shell == "fish" { return .Some("function _fpt_pick_path\n    set -l selected (fpt --list 2>/dev/null | fpt --filter (commandline) 2>/dev/null | head -n 1)\n    if test -n \"$$selected\"\n        commandline -r -- \"$$selected\"\n    end\nend\nbind \\ct _fpt_pick_path\n") }
+    .None
+}
