@@ -106,10 +106,18 @@ priv fn rank_batch(paths: Paths, query: CandidateQuery, boosts: [u64], start: u6
     }
 }
 
-priv fn rank_parallel(paths: Paths, query: str, boosts: [u64]) -> Vec<Ranked> needs { std.tasks.Tasks } {
-    if query.len == 0 || paths.len() < 32768 { return picker_top(paths, query, boosts) }
+/// Return a superseding command instead of publishing partial rankings.
+priv fn rank_interruptible(paths: Paths, query: str, boosts: [u64], commands: std.sync.Channel<str>) -> (Vec<Ranked>, Option<str>) needs { std.tasks.Tasks } {
+    if query.len == 0 || paths.len() < 32768 { return (picker_top(paths, query, boosts), .None) }
     let heap: Vec<Ranked> = Vec.with_capacity(RANK_LIMIT)
-    rank_batch(paths, compile_candidate_query(query), boosts, 0u64, paths.len(), mut heap)
+    let compiled = compile_candidate_query(query)
+    let start: u64 = 0
+    while start < paths.len() {
+        let end = std.num.min(paths.len(), start + 65536u64)
+        rank_batch(paths, compiled, boosts, start, end, mut heap)
+        if commands.try_recv() is .Ok(next) { return ([], .Some(next)) }
+        start = end
+    }
     heap.sort_unstable_by(|a: Ranked, b: Ranked| -> Ordering { hit_order(paths, a, b) })
-    heap
+    (heap, .None)
 }
