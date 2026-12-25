@@ -20,6 +20,7 @@ pub fn rank_send_latest(ch: std.sync.Channel<str>, move query: str) {
 
 /// Score complete queries in the background and wake the UI for every result.
 pub fn rank_worker(paths: Paths, boosts: [u64], commands: std.sync.Channel<str>, move results: std.sync.Sink<RankMsg>, waker: terminal.Waker)
+    needs { std.tasks.Tasks }
 
 {
     let previous_query: str = ""
@@ -33,7 +34,7 @@ pub fn rank_worker(paths: Paths, boosts: [u64], commands: std.sync.Channel<str>,
         let hits = if refine {
             rank_boosted_ids(paths, query, previous_ids.view_of(), boosts)
         } else {
-            picker_top(paths, query, boosts)
+            rank_parallel(paths, query, boosts)
         }
         let total: u64 = hits.len()
         let next_refinable: bool = total <= PICKER_HIT_CAP && query.len > 0

@@ -42,10 +42,27 @@ priv fn offer_hit(paths: Paths, mut heap: Vec<Ranked>, hit: Ranked) {
 
 priv fn rank_range(paths: Paths, query: CandidateQuery, boosts: [u64], start: u64, end: u64) -> Vec<Ranked> {
     let heap: Vec<Ranked> = Vec.with_capacity(std.num.min(RANK_LIMIT, end - start))
-    for i in start..end {
-        if score_candidate_query(query, paths.get(i)) is .Some(score) {
-            let boost: i64 = if i < boosts.len { boosts[i].to_i64() } else { 0 }
-            offer_hit(paths, mut heap, Ranked { index: i, score: score + boost })
+    // For sparse queries, reject whole groups before touching individual
+    // spans. Non-ASCII blocks may contain matches after normalization.
+    let at = start
+    while at < end {
+        let stop = std.num.min(at + 256u64, end)
+        let first = at
+        at = stop
+        if query.terms.len() > 0 && !query.terms[0].negate && query.terms[0].text.len > 0 {
+            let term = query.terms[0]
+            let b = term.text.byte(0)
+            let alt = if !term.case_sensitive && b >= 'a' && b <= 'z' { b - 32u8 } else { b }
+            let last = paths.spans[stop - 1]
+            let data = paths.data.view_of()[paths.spans[first].off..last.off + last.len]
+            if std.bytes.find_byte2(data, 0u64, data.len, b, alt) == data.len
+                && (!term.normalize || std.bytes.is_ascii(data)) { continue }
+        }
+        for i in first..stop {
+            if score_candidate_query(query, paths.get(i)) is .Some(score) {
+                let boost: i64 = if i < boosts.len { boosts[i].to_i64() } else { 0 }
+                offer_hit(paths, mut heap, Ranked { index: i, score: score + boost })
+            }
         }
     }
     heap
@@ -63,6 +80,36 @@ priv fn picker_top(paths: Paths, query: str, boosts: [u64]) -> Vec<Ranked> {
         }
     }
     let heap = rank_range(paths, compile_candidate_query(query), boosts, 0u64, paths.len())
+    heap.sort_unstable_by(|a: Ranked, b: Ranked| -> Ordering { hit_order(paths, a, b) })
+    heap
+}
+
+priv fn rank_batch(paths: Paths, query: CandidateQuery, boosts: [u64], start: u64, end: u64, mut heap: Vec<Ranked>)
+    needs { std.tasks.Tasks }
+{
+    let width = std.num.min(8u64, std.tasks.Tasks.width())
+    if width <= 1 || end - start < 32768 {
+        let hits = rank_range(paths, query, boosts, start, end)
+        for hit in hits { offer_hit(paths, mut heap, hit) }
+        return
+    }
+    let parts: Vec<(u64, u64)> = []
+    for i in 0..width {
+        parts.push((start + (end - start) * i / width, start + (end - start) * (i + 1) / width))
+    }
+    // A hit outside any local top K cannot be in the global top K.
+    let runs = std.tasks.par_map(parts.view_of(), |part: (u64, u64)| -> Vec<Ranked> {
+        rank_range(paths, query, boosts, part.0, part.1)
+    })
+    for run in runs {
+        for hit in run { offer_hit(paths, mut heap, hit) }
+    }
+}
+
+priv fn rank_parallel(paths: Paths, query: str, boosts: [u64]) -> Vec<Ranked> needs { std.tasks.Tasks } {
+    if query.len == 0 || paths.len() < 32768 { return picker_top(paths, query, boosts) }
+    let heap: Vec<Ranked> = Vec.with_capacity(RANK_LIMIT)
+    rank_batch(paths, compile_candidate_query(query), boosts, 0u64, paths.len(), mut heap)
     heap.sort_unstable_by(|a: Ranked, b: Ranked| -> Ordering { hit_order(paths, a, b) })
     heap
 }
