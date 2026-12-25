@@ -1,4 +1,4 @@
-/// Raw-byte Git status annotations, collected in one subprocess per search.
+/// Native raw-byte Git status annotations from .git/index and worktree metadata.
 namespace fpt
 
 @derive(Copy, Eq, Show)
@@ -76,30 +76,180 @@ pub fn git_status_parse(bytes: [u8]) -> Map<Vec<u8>, GitStatus> {
     out
 }
 
-/// Annotate root-relative paths in caller order. Git failure or no repository is
-/// deliberately quiet and produces no annotations.
+@derive(Copy)
+priv struct GitIndexEntry {
+    mode: u32,
+    size: u64,
+    mtime_s: u32,
+    mtime_ns: u32,
+    sha1: [u8; 20],
+}
+
+priv fn be_u32(data: [u8], at: u64) -> u32 {
+    (data[at].to_u32() << 24u32) | (data[at + 1].to_u32() << 16u32)
+        | (data[at + 2].to_u32() << 8u32) | data[at + 3].to_u32()
+}
+
+priv fn be_u16(data: [u8], at: u64) -> u16 {
+    ((data[at].to_u32() << 8u32) | data[at + 1].to_u32()).to_u16()
+}
+
+priv fn join_git_path(a: [u8], b: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(a.len + b.len + 1)
+    out.push_bytes(a)
+    if a.len > 0 && a[a.len - 1] != '/' { out.push_byte('/') }
+    out.push_bytes(b)
+    out
+}
+
+priv fn parse_git_index(bytes: [u8]) -> Map<Vec<u8>, GitIndexEntry> {
+    let out: Map<Vec<u8>, GitIndexEntry> = Map.new()
+    if bytes.len < 12 || !std.bytes.eq(bytes[0..4], b"DIRC") { return out }
+    let version: u32 = be_u32(bytes, 4u64)
+    if version != 2u32 && version != 3u32 { return out }
+    let count: u32 = be_u32(bytes, 8u64)
+    let at: u64 = 12u64
+    for _ in 0..count {
+        if at + 62u64 > bytes.len { break }
+        let mode: u32 = be_u32(bytes, at + 24u64)
+        let size: u32 = be_u32(bytes, at + 36u64)
+        let sha1: [u8; 20] = [0u8; 20]
+        for j in 0..20u64 { sha1[j] = bytes[at + 40u64 + j] }
+        let flags: u16 = be_u16(bytes, at + 60u64)
+        let ext: u64 = if version == 3u32 && (flags & 0x4000u16) != 0u16 { 2u64 } else { 0u64 }
+        let name_start: u64 = at + 62u64 + ext
+        let name_len_flag: u64 = (flags & 0x0FFFu16).to_u64()
+        let name_end: u64 = if name_len_flag < 0x0FFFu64 {
+            std.num.min(name_start + name_len_flag, bytes.len)
+        } else {
+            std.bytes.find_byte(bytes, name_start, bytes.len, 0u8)
+        }
+        let entry_len: u64 = ((62u64 + ext + (name_end - name_start) + 8u64) / 8u64) * 8u64
+        let entry = GitIndexEntry {
+            mode,
+            size: size.to_u64(),
+            mtime_s: be_u32(bytes, at + 8u64),
+            mtime_ns: be_u32(bytes, at + 12u64),
+            sha1,
+        }
+        out.insert(bytes[name_start..name_end].to_vec(), entry)
+        if entry_len == 0u64 { break }
+        at += entry_len
+    }
+    out
+}
+
+priv fn find_git_layout(root: std.bytes.Bytes) -> Option<(std.bytes.Bytes, std.bytes.Bytes, std.bytes.Bytes)> needs { std.sys.Fs } {
+    let root_str: str = std.text.from_utf8_lossy(root.view_of())
+    let canonical_str: str = try { std.sys.Fs.resolve(root_str)? } catch { std.sys.IoError { .. } => root_str.clone() }
+    let canonical: std.bytes.Bytes = std.bytes.Bytes.from_vec(std.bytes.of_str(canonical_str))
+    let cur: std.bytes.Bytes = canonical.clone()
+    loop {
+        let dotgit: std.bytes.Bytes = join_git_path(cur.view_of(), b".git")
+        let maybe: Option<std.sys.Stat> = try { Option.Some { value: std.sys.Fs.stat_os(std.path.OsPath.from_bytes(dotgit.view_of()))? } } catch { std.sys.IoError { .. } => Option.None {} }
+        if maybe is .Some(st) && st.kind is std.sys.FileKind.Dir {
+            let prefix: std.bytes.Bytes = if std.bytes.eq(canonical.view_of(), cur.view_of()) {
+                std.bytes.Bytes.new()
+            } else if canonical.len() > cur.len() && canonical.view_of()[cur.len()] == '/' {
+                std.bytes.Bytes.from_vec(canonical.view_of()[cur.len() + 1..canonical.len()].to_vec())
+            } else {
+                std.bytes.Bytes.new()
+            }
+            return .Some((canonical, dotgit, prefix))
+        }
+        if cur.len() == 0u64 || (cur.len() == 1u64 && cur.view_of()[0] == '/') { break }
+        let slash: u64 = std.bytes.rfind_byte(cur.view_of(), '/') ?? {
+            cur = std.bytes.Bytes.from_vec(std.bytes.of_str("."))
+            continue
+        }
+        if slash == 0u64 {
+            cur = std.bytes.Bytes.from_vec(std.bytes.of_str("/"))
+        } else {
+            cur = std.bytes.Bytes.from_vec(cur.view_of()[0..slash].to_vec())
+        }
+    }
+    .None
+}
+
+priv fn index_mode_type(mode: u32) -> u8 {
+    match mode & 0o170000u32 {
+        0o100000u32 => 1u8,
+        0o120000u32 => 2u8,
+        0o160000u32 => 3u8,
+        _ => 0u8,
+    }
+}
+
+priv fn file_kind_type(kind: std.sys.FileKind) -> u8 {
+    if kind is std.sys.FileKind.File { return 1u8 }
+    if kind is std.sys.FileKind.Symlink { return 2u8 }
+    0u8
+}
+
+/// Native git status annotations from `.git/index` plus filesystem metadata.
+/// Handles tracked modifications, deletions, type changes, and untracked files.
 pub fn git_annotations(root: std.bytes.Bytes, paths: [std.bytes.Bytes]) -> Vec<GitStatus>
-    needs { std.sys.Process }
+    needs { std.sys.Fs }
 {
     if paths.len == 0 { return [] }
-    let cmd = std.sys.command("git")
-    std.sys.arg(mut cmd, "-C")
-    std.sys.arg(mut cmd, std.text.from_utf8_lossy(root))
-    std.sys.arg(mut cmd, "status")
-    std.sys.arg(mut cmd, "--porcelain=v1")
-    std.sys.arg(mut cmd, "-z")
-    std.sys.arg(mut cmd, "--untracked-files=all")
-    let result: Option<std.sys.BytesOutput> = try {
-        .Some(std.sys.run_bytes(cmd, 0u64)?)
-    } catch {
-        std.sys.IoError { .. } => .None,
-    }
-    let .Some(output) = result else { return [] }
-    if !(output.status is std.sys.Exit.Code { code: 0 }) { return [] }
-    let statuses = git_status_parse(output.stdout.view_of())
+    let layout = find_git_layout(root)
+    let .Some((root_canonical, git_dir, prefix)) = layout else { return [] }
+    let index_path: std.bytes.Bytes = join_git_path(git_dir.view_of(), b"index")
+    let index_data = std.sys.Fs.read_os(std.path.OsPath.from_bytes(index_path.view_of())) catch { std.sys.IoError { .. } => return [] }
+    let index = parse_git_index(index_data.view_of())
     let out: Vec<GitStatus> = Vec.with_capacity(paths.len)
     for path in paths {
-        out.push(statuses.get_cloned(path.view_of().to_vec()) ?? .None)
+        let git_path: std.bytes.Bytes = if prefix.len() > 0 {
+            let joined = std.bytes.Bytes.with_capacity(prefix.len() + 1u64 + path.len())
+            joined.push_bytes(prefix.view_of())
+            joined.push_byte('/')
+            joined.push_bytes(path.view_of())
+            joined
+        } else {
+            path.clone()
+        }
+        let work_path: std.bytes.Bytes = join_git_path(root_canonical.view_of(), path.view_of())
+        let work_stat: Option<std.sys.Stat> = try { Option.Some { value: std.sys.Fs.stat_os(std.path.OsPath.from_bytes(work_path.view_of()))? } } catch { std.sys.IoError { .. } => Option.None {} }
+        let entry = index.get_cloned(git_path.view_of().to_vec())
+        if entry is .Some(e) {
+            let .Some(st) = work_stat else {
+                out.push(.Deleted)
+                continue
+            }
+            let itype: u8 = index_mode_type(e.mode)
+            let wtype: u8 = file_kind_type(st.kind)
+            if itype != 0u8 && wtype != 0u8 && itype != wtype {
+                out.push(.TypeChange)
+                continue
+            }
+            if wtype == 1u8 {
+                if st.len != e.size {
+                    out.push(.Modified)
+                    continue
+                }
+                let mns: i64 = st.modified.ns
+                let msec: i64 = mns / 1_000_000_000i64
+                let mnsec: i64 = mns % 1_000_000_000i64
+                let same_time: bool = msec.to_u32() == e.mtime_s && mnsec.to_u32() == e.mtime_ns
+                if same_time {
+                    out.push(.None)
+                    continue
+                }
+                let data = std.sys.Fs.read_os(std.path.OsPath.from_bytes(work_path.view_of())) catch { std.sys.IoError { .. } => {
+                    out.push(.Modified)
+                    continue
+                } }
+                let h = std.crypto.Sha1.new()
+                h.update(data.view_of())
+                let digest: [u8; 20] = h.finish()
+                let same: bool = for j in 0..20u64 { if digest[j] != e.sha1[j] { break false } } else { true }
+                out.push(if same { GitStatus.None } else { GitStatus.Modified })
+            } else {
+                out.push(.None)
+            }
+        } else {
+            if work_stat is .Some(st) && !(st.kind is std.sys.FileKind.Dir) { out.push(.Untracked) } else { out.push(.None) }
+        }
     }
     out
 }

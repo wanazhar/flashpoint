@@ -31,3 +31,58 @@ test "rename source is not treated as a separate status" {
     let renamed = parsed.get_cloned(b"new.rs".to_vec())
     assert renamed is .Some(value) && value == GitStatus.Renamed
 }
+
+priv fn push_be32(mut b: std.bytes.Bytes, v: u32) {
+    b.push_byte(((v >> 24u32) & 255u32).to_u8())
+    b.push_byte(((v >> 16u32) & 255u32).to_u8())
+    b.push_byte(((v >> 8u32) & 255u32).to_u8())
+    b.push_byte((v & 255u32).to_u8())
+}
+
+priv fn synthetic_index(name: str, size: u32, sha: [u8; 20]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("DIRC")
+    push_be32(mut out, 2u32)
+    push_be32(mut out, 1u32)
+    for _ in 0..6u64 { push_be32(mut out, 0u32) }
+    push_be32(mut out, 0o100644u32)
+    push_be32(mut out, 0u32)
+    push_be32(mut out, 0u32)
+    push_be32(mut out, size)
+    for b in sha { out.push_byte(b) }
+    out.push_byte(((name.len >> 8u64) & 15u64).to_u8())
+    out.push_byte((name.len & 255u64).to_u8())
+    out.push_str(name)
+    let total: u64 = out.len()
+    let padded: u64 = ((total + 8u64) / 8u64) * 8u64
+    while out.len() < padded { out.push_byte(0u8) }
+    out
+}
+
+test "native git annotations detect clean modified deleted and untracked files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("fpt-git-status")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.Fs.make_dir_all(std.path.join(tmp.path(), ".git"))?
+        let sha = b"\xa9\x99\x3e\x36\x47\x06\x81\x6a\xba\x3e\x25\x71\x78\x50\xc2\x6c\x9c\xd0\xd8\x9d"
+        let idx = synthetic_index("a.txt", 3u32, sha)
+        std.sys.Fs.write(std.path.join(tmp.path(), ".git/index"), std.bytes.Bytes.into_vec(move idx))?
+        std.sys.Fs.write(std.path.join(tmp.path(), "a.txt"), b"abc")?
+        let root = std.bytes.Bytes.from_vec(std.bytes.of_str(tmp.path()))
+        let names: Vec<std.bytes.Bytes> = [
+            std.bytes.Bytes.from_vec(std.bytes.of_str("a.txt")),
+            std.bytes.Bytes.from_vec(std.bytes.of_str("b.txt")),
+        ]
+        let clean = git_annotations(root, names.view_of())
+        assert clean[0] is GitStatus.None
+        assert clean[1] is GitStatus.None
+        std.sys.Fs.write(std.path.join(tmp.path(), "a.txt"), b"abcd")?
+        std.sys.Fs.write(std.path.join(tmp.path(), "b.txt"), b"new")?
+        let dirty = git_annotations(root, names.view_of())
+        assert dirty[0] is GitStatus.Modified
+        assert dirty[1] is GitStatus.Untracked
+        std.sys.Fs.remove(std.path.join(tmp.path(), "a.txt"))?
+        let gone = git_annotations(root, names.view_of())
+        assert gone[0] is GitStatus.Deleted
+    }
+}

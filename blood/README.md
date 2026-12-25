@@ -41,7 +41,7 @@ Also implemented:
 - Native trigram Bloom content index built by `--index` or lazily on the first literal `--grep`, used to prune literal searches, and managed by `--info`/`--forget` along with the filter and grep result caches.
 - Validated repeated `--grep` result cache keyed by invocation and guarded by path-index freshness plus per-file length, mtime, and inode checks; `--no-cache` and `FPT_NO_CACHE=1` bypass it.
 - `-0`/`--null`, `--json-lines`, `--no-cache`, `--help`, and `--version`.
-- Git status annotations from one raw-byte `git status --porcelain=v1 -z` subprocess per search (`M`, `S`, `MS`, `D`, `R`, `C`, `?`, `I`, `U`, `T`).
+- Native Git status annotations parsed from `.git/index` and worktree metadata without invoking `git` (`M`, `S`, `MS`, `D`, `R`, `C`, `?`, `I`, `U`, `T`).
 - Interactive query editing, navigation, ranked results, stable multi-select IDs, help, asynchronous bounded file previews, background ranking, and raw-byte accept/cancel output.
 - Background ranking with newest-query coalescing, stale-result rejection, UI wakeups, and close-then-cancel worker shutdown.
 - Exit `0` on matches, `1` on no search matches, and `2` on usage or I/O errors. Broken output pipes exit successfully.

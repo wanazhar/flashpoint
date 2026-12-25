@@ -79,7 +79,7 @@ test "walk does not apply rgignore but keeps shared ignore files" {
 }
 
 test "walk filters files directories symlinks executables and empty entries" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.os.Libc } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("fpt-types")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root: str = tmp.path()
@@ -89,10 +89,9 @@ test "walk filters files directories symlinks executables and empty entries" {
             std.sys.Fs.write(std.path.join(root, file), if file == "empty.txt" { b"" } else { b"x" })?
         }
         std.sys.Fs.symlink(std.path.join(root, "a.rs"), std.path.join(root, "link.rs"))?
-        let chmod = std.sys.command("chmod")
-        std.sys.arg(mut chmod, "+x")
-        std.sys.arg(mut chmod, std.path.join(root, "run.sh"))
-        let _ = std.sys.Process.run(chmod)?
+        let script_fd = std.sys.Fs.open_os(std.path.OsPath.from_str(std.path.join(root, "run.sh")), .Read)?
+        let _ = std.os.fchmod(script_fd.borrow().raw_fd(), 0o755u32) catch { std.os.Errno { .. } => () }
+        std.sys.Fs.close_quiet(move script_fd)
         let raw = std.bytes.Bytes.from_vec(std.bytes.of_str(root))
 
         let dirs = WalkConfig.new()
