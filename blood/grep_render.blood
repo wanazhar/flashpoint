@@ -42,15 +42,37 @@ priv fn append_replaced(mut out: std.bytes.Bytes, re: Regex, line: [u8], matches
             let rep: [u8] = std.bytes.of_str(replacement).view_of()
             let i: u64 = 0
             while i < rep.len {
-                if rep[i] == '$' && i + 1 < rep.len && ((rep[i + 1] >= '0' && rep[i + 1] <= '9')) {
-                    let num: u64 = 0u64
+                if rep[i] == '$' && i + 1 < rep.len {
                     let mut_j: u64 = i + 1u64
-                    while mut_j < rep.len && rep[mut_j] >= '0' && rep[mut_j] <= '9' {
-                        num = num * 10u64 + (rep[mut_j] - '0').to_u64()
-                        mut_j += 1u64
+                    let braced: bool = rep[mut_j] == '{'
+                    if braced { mut_j += 1u64 }
+                    let start: u64 = mut_j
+                    if braced {
+                        while mut_j < rep.len && rep[mut_j] != '}' { mut_j += 1u64 }
+                    } else {
+                        while mut_j < rep.len && ((rep[mut_j] >= 'a' && rep[mut_j] <= 'z') || (rep[mut_j] >= 'A' && rep[mut_j] <= 'Z') || (rep[mut_j] >= '0' && rep[mut_j] <= '9') || rep[mut_j] == '_') { mut_j += 1u64 }
                     }
-                    if num < caps.len() {
-                        let (cs, ce) = caps[num]
+                    let token_end: u64 = mut_j
+                    if braced && mut_j < rep.len && rep[mut_j] == '}' { mut_j += 1u64 }
+                    let mut_gid: u64 = u64.MAX
+                    if token_end > start {
+                        let token: str = std.text.from_utf8_lossy(rep[start..token_end])
+                        let mut_all_digits: bool = true
+                        for idx in start..token_end {
+                            if rep[idx] < '0' || rep[idx] > '9' { mut_all_digits = false; break }
+                        }
+                        if mut_all_digits {
+                            let num: u64 = 0u64
+                            for idx in start..token_end { num = num * 10u64 + (rep[idx] - '0').to_u64() }
+                            mut_gid = num
+                        } else {
+                            for (name, gid) in re.names {
+                                if name == token { mut_gid = gid; break }
+                            }
+                        }
+                    }
+                    if mut_gid != u64.MAX && mut_gid < caps.len() {
+                        let (cs, ce) = caps[mut_gid]
                         out.push_bytes(line[cs..ce])
                     }
                     i = mut_j

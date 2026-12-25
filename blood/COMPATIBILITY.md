@@ -27,8 +27,10 @@
 - `\p{L}`, `\p{N}`, `\w`, `\b`, and `-w` decode UTF-8 scalar values and use
   Unicode alphabetic and numeric classes, with ASCII `_` also a word character.
   Malformed UTF-8 bytes remain word bytes for boundaries but do not match `\p{L}`, `\p{N}`, or `\w`.
-- Parenthesized groups capture numbered spans for `$N` replacement. Lookarounds,
-  backreferences, named groups, and other PCRE2 features are not implemented.
+- Parenthesized groups capture numbered spans for `$N` replacement; named groups
+  support `$name` / `${name}` replacement. Numeric and named backreferences use
+  `\1` and `\k<name>`. Lookahead and lookbehind assertions use `(?=...)`,
+  `(?!...)`, `(?<=...)`, and `(?<!...)`.
 
 Quantified regexes use iterative suffix matching with work proportional to
 token count times subject length and linear temporary storage in subject

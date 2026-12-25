@@ -37,6 +37,8 @@ priv enum InstKind {
     Match,
     Fail,
     Save,
+    Backref,
+    Look,
 }
 
 priv struct Inst {
@@ -52,6 +54,8 @@ priv enum NodeKind {
     Alt,
     Repeat,
     Group,
+    Backref,
+    Look,
 }
 
 priv struct Node {
@@ -60,6 +64,7 @@ priv struct Node {
     kids: Vec<Node>,
     min: u64,
     max: u64,
+    name: str,
 }
 
 priv struct Frag {
@@ -78,6 +83,9 @@ priv struct Regex {
     nfa: bool,
     start: u64,
     groups: u64,
+    subs: Vec<Regex>,
+    names: Vec<(str, u64)>,
+    has_backref: bool,
 }
 
 priv fn lower(b: u8) -> u8 {
@@ -265,27 +273,105 @@ priv fn parse_regex_atom(pattern: str, at: u64) -> (Tok, u64) {
 }
 
 priv fn node_atom(move tok: Tok) -> Node {
-    Node { kind: .Atom, tok, kids: [], min: 1u64, max: 1u64 }
+    Node { kind: .Atom, tok, kids: [], min: 1u64, max: 1u64, name: "" }
+}
+
+priv fn parse_group_name(pattern: str, start: u64) -> (str, u64) {
+    let out: str = ""
+    let i: u64 = start
+    while i < pattern.len && pattern.byte(i) != '>' {
+        out.push_byte(pattern.byte(i))
+        i += 1u64
+    }
+    if i < pattern.len && pattern.byte(i) == '>' { i += 1u64 }
+    (out, i)
 }
 
 priv fn parse_piece(pattern: str, start: u64) -> (Node, u64) {
     let i: u64 = start
     let b: u8 = pattern.byte(i)
+    if b == '\\' && i + 1u64 < pattern.len {
+        let e: u8 = pattern.byte(i + 1u64)
+        if e >= '1' && e <= '9' {
+            let num: u64 = 0u64
+            let mut_j: u64 = i + 1u64
+            while mut_j < pattern.len && pattern.byte(mut_j) >= '0' && pattern.byte(mut_j) <= '9' {
+                num = num * 10u64 + (pattern.byte(mut_j) - '0').to_u64()
+                mut_j += 1u64
+            }
+            return (Node { kind: .Backref, tok: atom(.Lit), kids: [], min: num, max: num, name: "" }, mut_j)
+        }
+        if e == 'k' && i + 3u64 < pattern.len && pattern.byte(i + 2u64) == '<' {
+            let (name, after) = parse_group_name(pattern, i + 3u64)
+            return (Node { kind: .Backref, tok: atom(.Lit), kids: [], min: 0u64, max: 0u64, name }, after)
+        }
+    }
     let base: Node = if b == '(' {
-        let (inner, after) = parse_alt(pattern, i + 1u64)
-        i = after
-        if i < pattern.len && pattern.byte(i) == ')' { i += 1u64 }
-        let kid: Vec<Node> = [inner]
-        Node { kind: .Group, tok: atom(.Lit), kids: kid, min: 1u64, max: 1u64 }
+        let mut_i: u64 = i + 1u64
+        let mut_kind: NodeKind = .Group
+        let mut_behind: u64 = 0u64
+        let mut_neg: u64 = 0u64
+        let mut_name: str = ""
+        let mut_capture: bool = true
+        if mut_i < pattern.len && pattern.byte(mut_i) == '?' {
+            mut_i += 1u64
+            if mut_i < pattern.len {
+                let p: u8 = pattern.byte(mut_i)
+                if p == ':' {
+                    mut_i += 1u64
+                    mut_capture = false
+                } else if p == '=' {
+                    mut_i += 1u64
+                    mut_kind = .Look
+                    mut_capture = false
+                } else if p == '!' {
+                    mut_i += 1u64
+                    mut_kind = .Look
+                    mut_neg = 1u64
+                    mut_capture = false
+                } else if p == '<' && mut_i + 1u64 < pattern.len && (pattern.byte(mut_i + 1u64) == '=' || pattern.byte(mut_i + 1u64) == '!') {
+                    mut_kind = .Look
+                    mut_behind = 1u64
+                    if pattern.byte(mut_i + 1u64) == '!' { mut_neg = 1u64 }
+                    mut_i += 2u64
+                    mut_capture = false
+                } else if p == '<' {
+                    let (name, after) = parse_group_name(pattern, mut_i + 1u64)
+                    mut_name = name
+                    mut_i = after
+                } else if p == 'P' && mut_i + 1u64 < pattern.len && pattern.byte(mut_i + 1u64) == '<' {
+                    let (name, after) = parse_group_name(pattern, mut_i + 2u64)
+                    mut_name = name
+                    mut_i = after
+                } else {
+                    mut_kind = .Group
+                    mut_capture = true
+                }
+            }
+        }
+        let (inner, after) = parse_alt(pattern, mut_i)
+        mut_i = after
+        if mut_i < pattern.len && pattern.byte(mut_i) == ')' { mut_i += 1u64 }
+        i = mut_i
+        if mut_kind is NodeKind.Look {
+            let kid: Vec<Node> = [inner]
+            Node { kind: .Look, tok: atom(.Lit), kids: kid, min: mut_behind, max: mut_neg, name: "" }
+        } else if !mut_capture {
+            inner
+        } else {
+            let kid: Vec<Node> = [inner]
+            Node { kind: .Group, tok: atom(.Lit), kids: kid, min: 1u64, max: 1u64, name: mut_name }
+        }
     } else {
         let (tok, next) = parse_regex_atom(pattern, i)
         i = next
         node_atom(tok)
     }
+    if base.kind is NodeKind.Look { return (base, i) }
     let (minv, maxv, afterq) = parse_quantifier(pattern, i)
     if minv == 1u64 && maxv == 1u64 { return (base, afterq) }
     let kid: Vec<Node> = [base]
-    (Node { kind: .Repeat, tok: atom(.Lit), kids: kid, min: minv, max: maxv }, afterq)
+    (Node { kind: .Repeat, tok: atom(.Lit), kids: kid, min: minv, max: maxv, name: "" }, afterq)
 }
 
 priv fn parse_seq(pattern: str, start: u64) -> (Node, u64) {
@@ -302,7 +388,7 @@ priv fn parse_seq(pattern: str, start: u64) -> (Node, u64) {
         let only = kids[0].clone()
         return (only, i)
     }
-    (Node { kind: .Seq, tok: atom(.Lit), kids, min: 1u64, max: 1u64 }, i)
+    (Node { kind: .Seq, tok: atom(.Lit), kids, min: 1u64, max: 1u64, name: "" }, i)
 }
 
 priv fn parse_alt(pattern: str, start: u64) -> (Node, u64) {
@@ -322,22 +408,48 @@ priv fn parse_alt(pattern: str, start: u64) -> (Node, u64) {
         let only = branches[0].clone()
         return (only, i)
     }
-    (Node { kind: .Alt, tok: atom(.Lit), kids: branches, min: 1u64, max: 1u64 }, i)
+    (Node { kind: .Alt, tok: atom(.Lit), kids: branches, min: 1u64, max: 1u64, name: "" }, i)
 }
 
-priv fn assign_groups(move node: Node, mut counter: Vec<u64>) -> Node {
+priv fn assign_groups(move node: Node, mut counter: Vec<u64>, mut names: Vec<(str, u64)>) -> Node {
     if node.kind is NodeKind.Group {
         counter[0] += 1u64
         let gid: u64 = counter[0]
-        let kid = assign_groups(node.kids[0].clone(), mut counter)
+        if node.name != "" { names.push((node.name.clone(), gid)) }
+        let kid = assign_groups(node.kids[0].clone(), mut counter, mut names)
         let kids2: Vec<Node> = [kid]
-        return Node { kind: .Group, tok: node.tok.clone(), kids: kids2, min: gid, max: gid }
+        return Node { kind: .Group, tok: node.tok.clone(), kids: kids2, min: gid, max: gid, name: node.name.clone() }
+    }
+    if node.kind is NodeKind.Atom || node.kind is NodeKind.Backref { return node }
+    let kids2: Vec<Node> = Vec.with_capacity(node.kids.len())
+    for kid in node.kids { kids2.push(assign_groups(kid.clone(), mut counter, mut names)) }
+    Node { kind: node.kind, tok: node.tok.clone(), kids: kids2, min: node.min, max: node.max, name: node.name.clone() }
+}
+
+priv fn resolve_backrefs(move node: Node, names: Vec<(str, u64)>) -> Node {
+    if node.kind is NodeKind.Backref {
+        if node.min == 0u64 && node.name != "" {
+            for (name, gid) in names {
+                if name == node.name {
+                    return Node { kind: .Backref, tok: node.tok.clone(), kids: [], min: gid, max: gid, name: node.name.clone() }
+                }
+            }
+            return Node { kind: .Backref, tok: node.tok.clone(), kids: [], min: 0u64, max: 0u64, name: node.name.clone() }
+        }
+        return node
     }
     if node.kind is NodeKind.Atom { return node }
     let kids2: Vec<Node> = Vec.with_capacity(node.kids.len())
-    for kid in node.kids { kids2.push(assign_groups(kid.clone(), mut counter)) }
-    Node { kind: node.kind, tok: node.tok.clone(), kids: kids2, min: node.min, max: node.max }
+    for kid in node.kids { kids2.push(resolve_backrefs(kid.clone(), names)) }
+    Node { kind: node.kind, tok: node.tok.clone(), kids: kids2, min: node.min, max: node.max, name: node.name.clone() }
 }
+
+priv fn node_has_backref(node: Node) -> bool {
+    if node.kind is NodeKind.Backref { return true }
+    for kid in node.kids { if node_has_backref(kid) { return true } }
+    false
+}
+
 
 priv fn emit_inst(mut prog: Vec<Inst>, inst: Inst) -> u64 {
     prog.push(inst.clone())
@@ -365,7 +477,21 @@ priv fn concat_frags(mut prog: Vec<Inst>, left: Frag, right: Frag) -> Frag {
     Frag { start: left.start, exits }
 }
 
-priv fn compile_ast_node(node: Node, mut prog: Vec<Inst>, mut toks: Vec<Tok>, mut groups: Vec<u64>) -> Frag {
+priv fn compile_ast_node(node: Node, mut prog: Vec<Inst>, mut toks: Vec<Tok>, mut groups: Vec<u64>, mut subs: Vec<Regex>, ignore_case: bool) -> Frag {
+    if node.kind is NodeKind.Backref {
+        let idx: u64 = emit_inst(mut prog, Inst { kind: .Backref, tok: node.min, x: 0u64, y: 0u64 })
+        let exits: Vec<(u64, u64)> = [(idx, 0u64)]
+        return Frag { start: idx, exits }
+    }
+    if node.kind is NodeKind.Look {
+        let sub_re = compile_sub_node(node.kids[0].clone(), ignore_case)
+        let sub_idx: u64 = subs.len()
+        subs.push(sub_re)
+        let flags: u64 = (if node.max == 1u64 { 1u64 } else { 0u64 }) | (if node.min == 1u64 { 2u64 } else { 0u64 })
+        let idx: u64 = emit_inst(mut prog, Inst { kind: .Look, tok: sub_idx, x: 0u64, y: flags })
+        let exits: Vec<(u64, u64)> = [(idx, 0u64)]
+        return Frag { start: idx, exits }
+    }
     if node.kind is NodeKind.Atom {
         let tidx: u64 = toks.len()
         toks.push(node.tok.clone())
@@ -377,9 +503,9 @@ priv fn compile_ast_node(node: Node, mut prog: Vec<Inst>, mut toks: Vec<Tok>, mu
     if node.kind is NodeKind.Seq {
         if node.kids.len() == 0u64 { return empty_frag(mut prog) }
         let first = node.kids[0]
-        let mut_acc: Frag = compile_ast_node(first, mut prog, mut toks, mut groups)
+        let mut_acc: Frag = compile_ast_node(first, mut prog, mut toks, mut groups, mut subs, ignore_case)
         for i in 1..node.kids.len() {
-            let nextf = compile_ast_node(node.kids[i], mut prog, mut toks, mut groups)
+            let nextf = compile_ast_node(node.kids[i], mut prog, mut toks, mut groups, mut subs, ignore_case)
             mut_acc = concat_frags(mut prog, mut_acc, nextf)
         }
         return mut_acc
@@ -390,7 +516,7 @@ priv fn compile_ast_node(node: Node, mut prog: Vec<Inst>, mut toks: Vec<Tok>, mu
         let open_slot: u64 = gidx * 2u64
         let close_slot: u64 = gidx * 2u64 + 1u64
         let open_pc: u64 = emit_inst(mut prog, Inst { kind: .Save, tok: open_slot, x: 0u64, y: 0u64 })
-        let body = compile_ast_node(node.kids[0], mut prog, mut toks, mut groups)
+        let body = compile_ast_node(node.kids[0], mut prog, mut toks, mut groups, mut subs, ignore_case)
         let close_pc: u64 = emit_inst(mut prog, Inst { kind: .Save, tok: close_slot, x: 0u64, y: 0u64 })
         let open_exits: Vec<(u64, u64)> = [(open_pc, 0u64)]
         let open_frag = concat_frags(mut prog, Frag { start: open_pc, exits: open_exits }, body)
@@ -399,11 +525,11 @@ priv fn compile_ast_node(node: Node, mut prog: Vec<Inst>, mut toks: Vec<Tok>, mu
     }
     if node.kind is NodeKind.Alt {
         if node.kids.len() == 0u64 { return empty_frag(mut prog) }
-        let mut_acc: Frag = compile_ast_node(node.kids[node.kids.len() - 1u64], mut prog, mut toks, mut groups)
+        let mut_acc: Frag = compile_ast_node(node.kids[node.kids.len() - 1u64], mut prog, mut toks, mut groups, mut subs, ignore_case)
         let mut_i: u64 = node.kids.len() - 1u64
         while mut_i > 0u64 {
             mut_i -= 1u64
-            let leftf = compile_ast_node(node.kids[mut_i], mut prog, mut toks, mut groups)
+            let leftf = compile_ast_node(node.kids[mut_i], mut prog, mut toks, mut groups, mut subs, ignore_case)
             let split: u64 = emit_inst(mut prog, Inst { kind: .Split, tok: 0u64, x: leftf.start, y: mut_acc.start })
             let exits: Vec<(u64, u64)> = []
             for e in leftf.exits { exits.push(e) }
@@ -420,12 +546,12 @@ priv fn compile_ast_node(node: Node, mut prog: Vec<Inst>, mut toks: Vec<Tok>, mu
     let mut_acc: Frag = empty_frag(mut prog)
     let mut_i: u64 = 0u64
     while mut_i < minv {
-        let copy = compile_ast_node(node.kids[0], mut prog, mut toks, mut groups)
+        let copy = compile_ast_node(node.kids[0], mut prog, mut toks, mut groups, mut subs, ignore_case)
         mut_acc = concat_frags(mut prog, mut_acc, copy)
         mut_i += 1u64
     }
     if maxv == u64.MAX {
-        let body = compile_ast_node(node.kids[0], mut prog, mut toks, mut groups)
+        let body = compile_ast_node(node.kids[0], mut prog, mut toks, mut groups, mut subs, ignore_case)
         let split: u64 = emit_inst(mut prog, Inst { kind: .Split, tok: 0u64, x: 0u64, y: 0u64 })
         let exit_pc: u64 = emit_inst(mut prog, Inst { kind: .Jump, tok: 0u64, x: 0u64, y: 0u64 })
         let s = prog[split]
@@ -443,7 +569,7 @@ priv fn compile_ast_node(node: Node, mut prog: Vec<Inst>, mut toks: Vec<Tok>, mu
     }
     let mut_extra: u64 = 0u64
     while mut_extra < extra {
-        let body = compile_ast_node(node.kids[0], mut prog, mut toks, mut groups)
+        let body = compile_ast_node(node.kids[0], mut prog, mut toks, mut groups, mut subs, ignore_case)
         let exit_pc: u64 = emit_inst(mut prog, Inst { kind: .Jump, tok: 0u64, x: 0u64, y: 0u64 })
         let split: u64 = emit_inst(mut prog, Inst { kind: .Split, tok: 0u64, x: body.start, y: exit_pc })
         patch_exits(mut prog, body.exits, exit_pc)
@@ -460,7 +586,8 @@ priv fn needs_nfa(pattern: str) -> bool {
     while i < pattern.len {
         let b: u8 = pattern.byte(i)
         if b == '\\' && i + 1u64 < pattern.len {
-            if pattern.byte(i + 1u64) == 'p' || pattern.byte(i + 1u64) == 'w' || pattern.byte(i + 1u64) == 'W' || pattern.byte(i + 1u64) == 'b' { return true }
+            let next_b: u8 = pattern.byte(i + 1u64)
+            if next_b == 'p' || next_b == 'w' || next_b == 'W' || next_b == 'b' || next_b == 'k' || (next_b >= '1' && next_b <= '9') { return true }
             i += 2u64
             continue
         }
@@ -485,18 +612,35 @@ priv fn needs_nfa(pattern: str) -> bool {
     false
 }
 
-priv fn compile_nfa(pattern: str, ignore_case: bool) -> Regex {
-    let (parsed_root, _) = parse_alt(pattern, 0u64)
-    let counter: Vec<u64> = [0u64]
-    let root = assign_groups(move parsed_root, mut counter)
+priv fn compile_sub_node(node: Node, ignore_case: bool) -> Regex {
     let prog: Vec<Inst> = []
     let toks: Vec<Tok> = []
     let group_count: Vec<u64> = [0u64]
-    let frag = compile_ast_node(root, mut prog, mut toks, mut group_count)
+    let subs: Vec<Regex> = []
+    let frag = compile_ast_node(node, mut prog, mut toks, mut group_count, mut subs, ignore_case)
     let match_pc: u64 = emit_inst(mut prog, Inst { kind: .Match, tok: 0u64, x: 0u64, y: 0u64 })
     patch_exits(mut prog, frag.exits, match_pc)
     let lits: Vec<str> = []
-    Regex { alts: [], ignore_case, literals: lits, all_literal: false, first_lit: Option.None {}, prog, tokens: toks, nfa: true, start: frag.start, groups: group_count[0] }
+    let names: Vec<(str, u64)> = []
+    Regex { alts: [], ignore_case, literals: lits, all_literal: false, first_lit: Option.None {}, prog, tokens: toks, nfa: true, start: frag.start, groups: group_count[0], subs, names, has_backref: node_has_backref(node) }
+}
+
+priv fn compile_nfa(pattern: str, ignore_case: bool) -> Regex {
+    let (parsed_root, _) = parse_alt(pattern, 0u64)
+    let counter: Vec<u64> = [0u64]
+    let names: Vec<(str, u64)> = []
+    let assigned = assign_groups(move parsed_root, mut counter, mut names)
+    let root = resolve_backrefs(move assigned, names.clone())
+    let has_br: bool = node_has_backref(root.clone())
+    let prog: Vec<Inst> = []
+    let toks: Vec<Tok> = []
+    let group_count: Vec<u64> = [0u64]
+    let subs: Vec<Regex> = []
+    let frag = compile_ast_node(root, mut prog, mut toks, mut group_count, mut subs, ignore_case)
+    let match_pc: u64 = emit_inst(mut prog, Inst { kind: .Match, tok: 0u64, x: 0u64, y: 0u64 })
+    patch_exits(mut prog, frag.exits, match_pc)
+    let lits: Vec<str> = []
+    Regex { alts: [], ignore_case, literals: lits, all_literal: false, first_lit: Option.None {}, prog, tokens: toks, nfa: true, start: frag.start, groups: group_count[0], subs, names, has_backref: has_br }
 }
 
 priv fn parse_regex(pattern: str, ignore_case: bool) -> Regex {
@@ -550,7 +694,7 @@ priv fn finish_regex(move alts: Vec<Vec<Tok>>, ignore_case: bool) -> Regex {
         let tok = alts[0][0]
         if tok.kind is TokKind.Lit && tok.min >= 1u64 { first_lit = Option.Some(tok.ch) }
     }
-    Regex { alts, ignore_case, literals: lits, all_literal: all_lit, first_lit, prog: [], tokens: [], nfa: false, start: 0u64, groups: 0u64 }
+    Regex { alts, ignore_case, literals: lits, all_literal: all_lit, first_lit, prog: [], tokens: [], nfa: false, start: 0u64, groups: 0u64, subs: [], names: [], has_backref: false }
 }
 
 priv fn compile_patterns(o: GrepOpts) -> Regex {
