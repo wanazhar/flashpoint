@@ -153,3 +153,15 @@ test "native git annotations detect clean modified deleted and untracked files" 
         assert added[1] is GitStatus.Staged
     }
 }
+
+test "pack parsing rejects truncated indexes and incomplete deltas" {
+    let sha: [u8; 20] = [0; 20]
+    assert find_pack_offset(b"\xfftOc\x00\x00\x00\x02", sha) is .None
+    assert pack_varint(b"\x80", 0) is .None
+    assert git_delta_apply(b"abc", b"\x03\x01\x02ab") is .None
+    assert git_delta_apply(b"abc", b"\x03\x02\x01a") is .None
+    assert git_delta_apply(b"abc", b"\x03\x01\x91\x01") is .None
+    assert git_delta_apply(b"abc", b"\x03\x00\x00") is .None
+    let result = git_delta_apply(b"abc", b"\x03\x03\x91\x01\x02\x01d") ?? []
+    assert std.bytes.eq(result.view_of(), b"bcd")
+}
