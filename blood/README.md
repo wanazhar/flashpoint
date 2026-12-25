@@ -74,7 +74,9 @@ fpt --completions SHELL    emit bash, zsh, fish, or PowerShell completions
     back to the base records and normal per-file validation.
   - Warm repeat searches use validated filter and grep result caches keyed by
     file identity and invocation. Grep also checks the complete ordered file
-    list against the fresh path index after other searches rebuild it.
+    list against the fresh path index after other searches rebuild it. Each
+    result-cache directory is limited to 64 MiB by default, with
+    `FPT_CACHE_MAX_BYTES` overriding the cap.
 - `--no-cache` and `FPT_NO_CACHE=1` bypass result caches. `--no-index` bypasses
   the path index and daemon for path search; `--hidden`, filters, and other
   non-default walk settings also bypass them.

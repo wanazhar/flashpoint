@@ -172,9 +172,10 @@ python3 bench/all_tools.py
 ## Scope and limits
 
 - Linux aarch64 is verified; other platforms are intentionally out of scope for now.
-- `--grep` implements a practical ripgrep-compatible subset, not full PCRE2.
-- Native git status handles worktree modifications, deletions, type changes,
-  and untracked files; staged-vs-`HEAD` object/pack decoding is not yet implemented.
+- `--grep` implements a practical ripgrep-compatible subset with grouped and
+  named captures, backreferences, lookarounds, and UTF-8 Unicode classes.
+- Native git status handles worktree and staged additions, modifications,
+  deletions, and type changes against `HEAD` from loose or packed objects.
 - No external executables are invoked by `fpt` itself. `blood/release.sh` uses
   host `tar`/`sha256sum` for packaging, and editor/shell integrations invoke `fpt`.
 
