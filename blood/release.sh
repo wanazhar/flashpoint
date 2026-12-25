@@ -22,8 +22,8 @@ tar -czf "$stage/$name.tar.gz" fpt README.md PERFORMANCE.md COMPATIBILITY.md CHA
   tar -xzf "$name.tar.gz" -C unpacked
   prefix="$PWD/install test"
   PREFIX="$prefix" ./unpacked/install.sh
-  cmp ../fpt "$prefix/bin/fpt"
-  cmp ../fpt.1 "$prefix/share/man/man1/fpt.1"
+  cmp ../../fpt "$prefix/bin/fpt"
+  cmp ../../fpt.1 "$prefix/share/man/man1/fpt.1"
   test "$("$prefix/bin/fpt" --version)" = "fpt $version"
   test "$(printf 'alpha\nbeta\n' | "$prefix/bin/fpt" --no-cache --filter beta)" = beta
   for shell in bash zsh fish; do
