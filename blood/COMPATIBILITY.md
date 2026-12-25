@@ -9,8 +9,8 @@
 | Content index | Trigram Bloom index, lazily built for literal search, validated per file by length, mtime and inode. FPTCTX04 replaces older records lazily and reuses unchanged Bloom filters. A bounded optional `.delta` stores edits and is removed by `--forget` |
 | Filter cache | Content/file-identity keyed; pre-read hit; `FPT_CACHE_MAX_BYTES` eviction |
 | Grep cache | Invocation-keyed; ordered path list checked against fresh index plus per-file length, mtime, and inode validation. Only complete scans are cached using pre-read identities |
-| Content search | Literal search, classes, quantifiers, alternation, anchors, word boundaries, `\p{L}` / `\p{N}` properties, and common ripgrep flags |
-| Capture groups / PCRE | `$0` / `$1` replacement handling only; full PCRE2 capture semantics are not implemented |
+| Content search | Literal search and a byte-oriented regex subset; see below |
+| Capture groups / PCRE | No capture groups or PCRE2 support. Both `$0` and `$1` expand to the whole match |
 | JSON output | `begin`, `match`, `end`, and `summary` records compatible with tested fixtures |
 | Interactive picker | Async ranking and previews, multi-select, help, mouse, and preview scrolling |
 | Git status | Native `.git/index` v2/v3 plus worktree metadata: modified, deleted, type change, and untracked; staged-vs-`HEAD` object/pack decoding pending |
@@ -19,7 +19,20 @@
 | Platforms | Linux aarch64 verified; other platforms are intentionally out of scope for now |
 | External executables at runtime | None in Blood sources |
 
+## Regex subset
+
+- Unescaped parentheses outside character classes are ignored. They do not
+  scope `|` or group atoms for repetition. For example, `(ab)+` does not
+  repeat `ab`, and `(foo|bar)baz` behaves like `foo|barbaz`.
+- Ordinary atoms support `*`, `+`, `?`, and exact `{n}` repeats. Range
+  repeats `{m,n}` and open-ended repeats `{m,}` are not supported.
+  Character-type escapes such as `\d` and `\p{L}` do not accept repeats.
+- `\p{L}` recognizes ASCII letters and `\p{N}` recognizes ASCII digits.
+  Both also accept every byte at or above `0x80`. `\w` recognizes ASCII
+  letters, digits, underscores, and those same high bytes. `\b` and `-w`
+  use that word-byte rule. These tests do not decode Unicode code points.
+
 Quantified regexes use iterative suffix matching with work proportional to
 token count times subject length and linear temporary storage in subject
 length. Oversized decimal repeat counts saturate and cannot match. Plain
-sequences use a cursor. The supported grouping and Unicode subset is unchanged.
+sequences use a cursor.
