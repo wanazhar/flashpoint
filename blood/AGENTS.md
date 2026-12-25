@@ -22,6 +22,7 @@ python3 bench/grep_diff.py --blood blood/fpt
 python3 bench/regex_diff.py --blood blood/fpt --seed 173 --cases 250
 python3 bench/picker_pty.py --blood blood/fpt
 python3 bench/cache_stress.py --blood blood/fpt --steps 50
+python3 bench/daemon_stress.py --blood blood/fpt --rounds 20
 python3 bench/compete.py --blood blood/fpt --corpus bench/corpus/paths-1m.txt --grep-root /usr/include
 ```
 
