@@ -15,6 +15,10 @@ CASES = [
     ["-A", "1", "-B", "1", "main"], ["-v", "main"], ["-o", "m[a-z]+n"],
     ["-r", "[$0]", "main"], ["--vimgrep", "main"],
     ["-e", "main", "-e", "cafe"], ["main", "sub"], ["--hidden", "main"],
+    ["-F", "-e", "main", "-e", "cafe"],
+    ["-Fi", "-e", "ALPHA|BETA", "-e", "a.b", "literals.txt"],
+    ["-Fo", "-e", "alpha|beta", "-e", "a.b", "literals.txt"],
+    ["-F", "-e", "missing", "-e", "", "literals.txt"],
     ["--no-ignore", "main"], ["main", "binary.dat"], ["main", "invalid.txt"],
     ["main", "sub/empty.txt"], ["zzz"],
     *[["-i", "-F", "needle", f".edge-{size}"] for size in SIZES],
@@ -93,6 +97,7 @@ def main():
             "ignored.log": b"main ignored\n",
             "binary.dat": b"main\x00more\n",
             "invalid.txt": b"main\xff\n",
+            "literals.txt": b"alpha|beta\na.b\naxb\nalpha\n\n",
         }
         # A final unterminated match across SIMD, stack-buffer and mmap cutoffs.
         for size in SIZES:
