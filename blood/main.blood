@@ -194,7 +194,7 @@ priv fn cache_root(opts: Options) -> str needs { std.sys.Env } {
 }
 
 priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
-    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc, walk.DarwinBulkSys }
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys }
     fails { Fault, std.sys.IoError }
 {
     match opts.mode {
@@ -252,9 +252,7 @@ priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
             }
         },
         RunMode.Empty => {
-            if std.sys.Stdio.is_tty(0) {
-                fail Fault.Usage { message: "fpt: interactive mode is not rewritten yet; pass a PATTERN or pipe candidates" }
-            }
+            if std.sys.Stdio.is_tty(0) { return run_picker(opts, mut out) }
             let input = read_stdin()?
             let paths = Paths.from_lines(input.view_of())
             out.push_bytes(render_all(paths, false, opts.null).view_of())
@@ -273,7 +271,7 @@ priv fn write_quiet_epipe(bytes: [u8]) -> u8 needs { std.sys.Stdio } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.os.Argv, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.os.Argv, std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys, std.sys.Clock.Live, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
         std.sys.Process.ignore_sigpipe()
         let raw_args: Vec<std.bytes.Bytes> = std.os.args_bytes()
         if exec_grep(raw_args.view_of()) is .Some(code) { return code }

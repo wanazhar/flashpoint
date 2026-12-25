@@ -16,6 +16,7 @@ The package pins `fuzzy`, `walk`, `regex`, and `bgrep` to exact revisions in `pa
 ## Implemented
 
 ```text
+fpt                        interactive picker on a TTY
 fpt PATTERN
 fpt --filter PATTERN
 fpt --grep [OPTIONS] PATTERN [ROOT]
@@ -33,6 +34,7 @@ Also implemented:
 - Empty-query passthrough and source-dependent tie-breaking.
 - `-H`/`--hidden`, `-I`/`--no-ignore`, `-d`/`--max-depth`, `-e`/`--extension`, `-E`/`--exclude`, `-g`/`--glob`, `--and-glob`, and `--no-glob`.
 - `-0`/`--null`, `--json-lines`, `--no-index`, `--no-cache`, `--help`, and `--version`.
+- Interactive query editing, navigation, ranked results, stable multi-select IDs, help, bounded file previews, and raw-byte accept/cancel output.
 - Exit `0` on matches, `1` on no search matches, and `2` on usage or I/O errors. Broken output pipes exit successfully.
 
 `--filter` emits raw LF- or NUL-delimited records. `--json-lines` applies to list and ordinary path-search output.
@@ -69,7 +71,7 @@ Six accepted attempts landed: flat scanning, byte-search primitives, parallel ch
 
 ## Deferred subsystems
 
-The mmap path index, content index, fuzzy grep, daemon, frecency, sessions, git annotations, interactive TUI, shell completions, symlink following, and file-type filters have not been rewritten. Unsupported modes are rejected rather than advertised as working.
+The mmap path index, content index, fuzzy grep, daemon, frecency, incremental query sessions, git annotations, asynchronous ranking, shell completions, symlink following, and file-type filters have not been rewritten. Unsupported modes are rejected rather than advertised as working.
 
 ## Layout
 
@@ -81,4 +83,7 @@ The mmap path index, content index, fuzzy grep, daemon, frecency, sessions, git 
 - `globs.blood`: upfront glob syntax validation.
 - `walker.blood`: raw directory traversal and path filters.
 - `main.blood`: typed CLI, output, process exit behavior, and system layers.
+- `picker.blood`: headless interactive state and retained-frame rendering.
+- `interactive.blood`: hosted terminal loop and accepted-path output.
+- `preview.blood`: bounded raw-path preview loading.
 - `*_tests.blood`: unit and real-filesystem integration tests.

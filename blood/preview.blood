@@ -1,0 +1,51 @@
+/// Bounded raw-path preview loading for the interactive picker.
+namespace fpt
+
+pub const PREVIEW_BYTES: u64 = 65_536
+pub const PREVIEW_LINES: u64 = 400
+
+pub struct Preview {
+    path: std.bytes.Bytes = std.bytes.Bytes.new(),
+    text: str = "",
+}
+
+pub fn Preview.new() -> Preview { Preview {} }
+
+/// Reuse the current preview when the selection has not changed. Read errors become
+/// visible status text rather than aborting the picker.
+pub fn Preview.update(mut p: Preview, path: [u8]) needs { std.sys.Fs } {
+    if std.bytes.eq(p.path.view_of(), path) { return }
+    p.path = std.bytes.Bytes.from_vec(path.to_vec())
+    p.text = ""
+    let os_path = std.path.OsPath.from_bytes(path)
+    let opened: Result<std.os.Fd, std.sys.IoError> = try {
+        .Ok(std.sys.Fs.open_os(os_path, .ReadNonBlock)?)
+    } catch {
+        e => .Err(e),
+    }
+    let .Ok(fd) = opened else {
+        p.text = "[preview unavailable]"
+        return
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let data = std.bytes.Bytes.with_capacity(PREVIEW_BYTES)
+    let read: Result<u64, std.sys.IoError> = try {
+        .Ok(std.sys.Fs.read_at(fd, 0, PREVIEW_BYTES, mut data)?)
+    } catch {
+        e => .Err(e),
+    }
+    if read.is_err() {
+        p.text = "[preview unavailable]"
+        return
+    }
+    let text: str = std.text.from_utf8_lossy(data.view_of())
+    let lines: Vec<str> = text.split("\n")
+    let count: u64 = std.num.min(lines.len(), PREVIEW_LINES)
+    let shown: std.bytes.Bytes = std.bytes.Bytes.with_capacity(data.len())
+    for i in 0..count {
+        if i > 0 { shown.push_byte('\n') }
+        shown.push_str(lines[i])
+    }
+    if count < lines.len() { shown.push_str("\n…") }
+    p.text = terminal.sanitize_visible(std.text.from_utf8_lossy(shown.view_of()))
+}

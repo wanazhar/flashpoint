@@ -1,0 +1,224 @@
+namespace fpt
+
+priv fn picker_paths(items: [str]) -> Paths {
+    let paths = Paths.new()
+    for item in items { let _ = paths.push(item) }
+    paths
+}
+
+priv fn picker_key(code: u32) -> tui.KeyEvent {
+    tui.KeyEvent { code }
+}
+
+priv fn picker_chord(code: u32, mods: u8) -> tui.KeyEvent {
+    tui.KeyEvent { code, mods }
+}
+
+test "picker empty query source order and hit cap" {
+    let paths = Paths.new()
+    for i in 0..600 {
+        let _ = paths.push("path-$i")
+    }
+    let picker = PickerState.new(move paths)
+    assert picker.query() == ""
+    assert picker.status() == PickerStatus.Running
+    assert picker.selected() == 0
+    assert picker.hits().len() == PICKER_HIT_CAP
+    assert picker.checked().is_empty()
+    assert picker.accepted().is_empty()
+    for i in 0..PICKER_HIT_CAP { assert picker.hits()[i].index == i }
+}
+
+test "picker typing unicode backspace and ctrl-u rerank" {
+    let picker = PickerState.new(move picker_paths(["beta", "gamma", "delta"]))
+    assert picker.handle_key(picker_key('g')) == tui.Action.Redraw
+    assert picker.handle_key(picker_key('a')) == tui.Action.Redraw
+    assert picker.query() == "ga"
+    assert picker.hits().len() == 1 && picker.hits()[0].index == 1
+    assert picker.handle_key(picker_key(0x0301)) == tui.Action.Redraw
+    assert picker.query() == "ga\u{0301}"
+    assert picker.handle_key(picker_key(terminal.KEY_BACKSPACE)) == tui.Action.Redraw
+    assert picker.query() == "ga"
+    assert picker.handle_key(picker_key(0x4E2D)) == tui.Action.Redraw
+    assert picker.query() == "ga中"
+    assert picker.handle_key(picker_key(terminal.KEY_BACKSPACE)) == tui.Action.Redraw
+    assert picker.query() == "ga"
+    assert picker.handle_key(picker_chord('u', terminal.MOD_CTRL)) == tui.Action.Redraw
+    assert picker.query() == ""
+    assert picker.hits().len() == 3
+    for i in 0..3 { assert picker.hits()[i].index == i }
+
+    assert picker.handle_key(picker_key(0xD800)) == tui.Action.None
+    assert picker.handle_key(picker_key(terminal.KEY_F1)) == tui.Action.None
+    assert picker.handle_key(tui.KeyEvent { code: 'x', kind: terminal.KEY_RELEASE }) == tui.Action.None
+    assert picker.query() == ""
+}
+
+test "picker navigation arrows chords home end and bounds" {
+    let picker = PickerState.new(move picker_paths(["zero", "one", "two"]))
+    assert picker.handle_key(picker_key(terminal.KEY_UP)) == tui.Action.Redraw
+    assert picker.selected() == 0
+    let _ = picker.handle_key(picker_key(terminal.KEY_DOWN))
+    assert picker.selected() == 1
+    let _ = picker.handle_key(picker_chord('n', terminal.MOD_CTRL))
+    assert picker.selected() == 2
+    let _ = picker.handle_key(picker_key(terminal.KEY_DOWN))
+    assert picker.selected() == 2
+    let _ = picker.handle_key(picker_chord('p', terminal.MOD_CTRL))
+    assert picker.selected() == 1
+    let _ = picker.handle_key(picker_key(terminal.KEY_HOME))
+    assert picker.selected() == 0
+    let _ = picker.handle_key(picker_key(terminal.KEY_END))
+    assert picker.selected() == 2
+}
+
+test "picker selection stays in bounds after every rerank" {
+    let picker = PickerState.new(move picker_paths(["beta", "gamma", "delta"]))
+    let _ = picker.handle_key(picker_key(terminal.KEY_END))
+    assert picker.selected() == 2
+    let _ = picker.handle_key(picker_key('g'))
+    assert picker.hits().len() == 1 && picker.selected() == 0
+    let _ = picker.handle_key(picker_key('z'))
+    assert picker.hits().is_empty() && picker.selected() == 0
+    assert picker.selected_id() is .None
+    let _ = picker.handle_key(picker_chord('u', terminal.MOD_CTRL))
+    assert picker.hits().len() == 3 && picker.selected() == 0
+    let _ = picker.handle_key(picker_key(terminal.KEY_BACKSPACE))
+    assert picker.selected() == 0
+}
+
+test "picker tab toggles stable candidate ids across rerank" {
+    let picker = PickerState.new(move picker_paths(["first", "second", "third"]))
+    let _ = picker.handle_key(picker_key(terminal.KEY_TAB))
+    assert picker.checked() == [0]
+    let _ = picker.handle_key(picker_key(terminal.KEY_DOWN))
+    let _ = picker.handle_key(picker_key(terminal.KEY_TAB))
+    assert picker.checked() == [0, 1]
+    let _ = picker.handle_key(picker_key(terminal.KEY_TAB))
+    assert picker.checked() == [0]
+    assert picker.is_checked(0) && !picker.is_checked(1)
+    let _ = picker.handle_key(picker_key('z'))
+    assert picker.hits().is_empty()
+    assert picker.checked() == [0]
+    assert picker.handle_key(picker_key(terminal.KEY_ENTER)) == tui.Action.Quit
+    assert picker.status() == PickerStatus.Accepted
+    assert picker.accepted().len() == 1
+    assert std.bytes.eq(picker.accepted()[0].view_of(), b"first")
+}
+
+test "picker enter accepts checked paths in check order or selected path" {
+    let multiple = PickerState.new(move picker_paths(["first", "second", "third"]))
+    let _ = multiple.handle_key(picker_key(terminal.KEY_TAB))
+    let _ = multiple.handle_key(picker_key(terminal.KEY_DOWN))
+    let _ = multiple.handle_key(picker_key(terminal.KEY_TAB))
+    assert multiple.handle_key(picker_key(terminal.KEY_ENTER)) == tui.Action.Quit
+    assert multiple.accepted().len() == 2
+    assert std.bytes.eq(multiple.accepted()[0].view_of(), b"first")
+    assert std.bytes.eq(multiple.accepted()[1].view_of(), b"second")
+
+    let single = PickerState.new(move picker_paths(["first", "second", "third"]))
+    let _ = single.handle_key(picker_key(terminal.KEY_DOWN))
+    assert single.handle_key(picker_key(terminal.KEY_ENTER)) == tui.Action.Quit
+    assert single.status() == PickerStatus.Accepted
+    assert single.accepted().len() == 1
+    assert std.bytes.eq(single.accepted()[0].view_of(), b"second")
+    assert single.handle_key(picker_key('x')) == tui.Action.Quit
+    assert single.query() == "" && single.accepted().len() == 1
+
+    let empty = PickerState.new(move picker_paths([]))
+    assert empty.handle_key(picker_key(terminal.KEY_ENTER)) == tui.Action.Redraw
+    assert empty.status() == PickerStatus.Running && empty.accepted().is_empty()
+}
+
+test "picker accepted output preserves raw path bytes" {
+    let paths = Paths.new()
+    let _ = paths.push(b"raw\xff\x1b")
+    let picker = PickerState.new(move paths)
+    assert picker.handle_key(picker_key(terminal.KEY_ENTER)) == tui.Action.Quit
+    assert picker.accepted().len() == 1
+    assert std.bytes.eq(picker.accepted()[0].view_of(), b"raw\xff\x1b")
+}
+
+test "picker escape and ctrl-c cancel without accepted output" {
+    let escaped = PickerState.new(move picker_paths(["first", "second"]))
+    let _ = escaped.handle_key(picker_key(terminal.KEY_TAB))
+    assert escaped.handle_key(picker_key(terminal.KEY_ESCAPE)) == tui.Action.Quit
+    assert escaped.status() == PickerStatus.Cancelled
+    assert escaped.accepted().is_empty()
+
+    let interrupted = PickerState.new(move picker_paths(["first", "second"]))
+    let _ = interrupted.handle_key(picker_key(terminal.KEY_TAB))
+    assert interrupted.handle_key(picker_chord('c', terminal.MOD_CTRL)) == tui.Action.Quit
+    assert interrupted.status() == PickerStatus.Cancelled
+    assert interrupted.accepted().is_empty()
+}
+
+test "picker help preview shortcuts reserve question mark and p" {
+    let picker = PickerState.new(move picker_paths(["alpha"]))
+    let _ = picker.handle_key(picker_key(terminal.KEY_F1 + 1))
+    assert picker.show_help
+    let _ = picker.handle_key(picker_chord('?', terminal.MOD_SHIFT))
+    assert !picker.show_help
+    let _ = picker.handle_key(picker_key(terminal.KEY_F1 + 2))
+    assert picker.show_preview
+    let _ = picker.handle_key(picker_key('p'))
+    assert !picker.show_preview
+    assert picker.query() == ""
+
+    let event = terminal.Event.Key { code: 'x', mods: 0, kind: terminal.KEY_PRESS }
+    assert picker.handle_event(event) == tui.Action.Redraw
+    assert picker.query() == "x"
+    assert picker.handle_event(terminal.Event.Focus { gained: true }) == tui.Action.None
+}
+
+test "picker TestApp renders query counts selected and checked rows" {
+    let picker = PickerState.new(move picker_paths(["alpha", "beta"]))
+    let _ = picker.handle_key(picker_key(terminal.KEY_TAB))
+    let app: tui.TestApp<u8> = tui.TestApp.new<u8>(64, 20)
+    let _ = app.draw(|mut v| { picker.view(mut v) })
+    assert app.contains("Query:")
+    assert app.contains("2/2 matches")
+    assert app.contains("1 checked")
+    assert app.contains("> [x] alpha")
+    assert app.contains("  [ ] beta")
+    assert app.contains("Tab select")
+    assert !app.contains("Help")
+    assert !app.contains("Preview")
+}
+
+test "picker TestApp renders help and selected-path preview" {
+    let picker = PickerState.new(move picker_paths(["alpha", "beta"]))
+    let _ = picker.handle_key(picker_key(terminal.KEY_F1 + 1))
+    let _ = picker.handle_key(picker_key(terminal.KEY_F1 + 2))
+    let app: tui.TestApp<u8> = tui.TestApp.new<u8>(72, 20)
+    let _ = app.draw(|mut v| { picker.view(mut v) })
+    assert app.contains("Help")
+    assert app.contains("Backspace deletes one scalar")
+    assert app.contains("Ctrl-P/Ctrl-N")
+    assert app.contains("Preview")
+    assert app.contains("alpha")
+}
+
+test "picker refreshes file preview content only for the selected path" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/main.txt", b"fn main() {\n")?
+        let picker = PickerState.new(move picker_paths(["/main.txt"]))
+        picker.show_preview = true
+        picker.refresh_preview()
+        let app: tui.TestApp<u8> = tui.TestApp.new<u8>(64, 16)
+        let _ = app.draw(|mut v| { picker.view(mut v) })
+        assert app.contains("fn main()")
+    }
+}
+
+test "picker TestApp sanitizes raw paths before display" {
+    let paths = Paths.new()
+    let _ = paths.push(b"bad\x1b[31m\n\\\xff")
+    let picker = PickerState.new(move paths)
+    let _ = picker.handle_key(picker_key(terminal.KEY_F1 + 2))
+    let app: tui.TestApp<u8> = tui.TestApp.new<u8>(64, 16)
+    let _ = app.draw(|mut v| { picker.view(mut v) })
+    let text = app.text()
+    assert !text.contains("\u{1b}")
+    assert text.contains("bad\\e[31m\\n\\\\�")
+}

@@ -1,0 +1,289 @@
+/// Headless interactive path-picker state and terminal rendering.
+/// Candidate IDs are source indices, so checks and accepted raw paths survive re-ranking.
+namespace fpt
+
+pub const PICKER_HIT_CAP: u64 = 512
+
+@derive(std.Eq, std.Show, Copy)
+pub enum PickerStatus {
+    Running,
+    Accepted,
+    Cancelled,
+}
+
+pub struct PickerState {
+    paths: Paths,
+    query: str,
+    hits: Vec<fuzzy.Ranked>,
+    selected: u64,
+    checked: Vec<u64>,
+    pub show_preview: bool = false,
+    pub show_help: bool = false,
+    preview: Preview = Preview.new(),
+    accepted: Vec<std.bytes.Bytes>,
+    status: PickerStatus = .Running,
+}
+
+priv fn picker_rank(paths: Paths, query: str) -> Vec<fuzzy.Ranked> {
+    let hits = rank(paths, query)
+    if hits.len() > PICKER_HIT_CAP { hits.truncate(PICKER_HIT_CAP) }
+    hits
+}
+
+pub fn PickerState.new(move paths: Paths) -> PickerState {
+    let hits = picker_rank(paths, "")
+    PickerState { paths, query: "", hits, selected: 0, checked: [], accepted: [] }
+}
+
+pub fn PickerState.collect(root: std.bytes.Bytes, config: WalkConfig, prefixed: bool) -> PickerState
+    needs { std.sys.Fs, std.os.Libc, walk.DarwinBulkSys }
+{
+    PickerState.new(move collect(root, config, prefixed))
+}
+
+pub fn PickerState.query(s: PickerState) -> str { s.query.clone() }
+pub fn PickerState.hits(s: PickerState) -> [fuzzy.Ranked] { s.hits.view_of() }
+pub fn PickerState.selected(s: PickerState) -> u64 { s.selected }
+pub fn PickerState.checked(s: PickerState) -> [u64] { s.checked.view_of() }
+pub fn PickerState.accepted(s: PickerState) -> [std.bytes.Bytes] { s.accepted.view_of() }
+pub fn PickerState.status(s: PickerState) -> PickerStatus { s.status }
+
+/// Load at most the selected path's preview bounds. `Preview.update` deduplicates
+/// repeated reads of the same path.
+pub fn PickerState.refresh_preview(mut s: PickerState) needs { std.sys.Fs } {
+    if !s.show_preview { return }
+    if s.selected_id() is .Some(id) { s.preview.update(s.paths.get(id)) }
+}
+
+pub fn PickerState.selected_id(s: PickerState) -> Option<u64> {
+    if s.hits.len() == 0 { .None } else { .Some(s.hits[s.selected].index) }
+}
+
+pub fn PickerState.is_checked(s: PickerState, id: u64) -> bool {
+    for checked_id in s.checked {
+        if checked_id == id { return true }
+    }
+    false
+}
+
+priv fn PickerState.rerank(mut s: PickerState) {
+    let previous = s.selected
+    s.hits = picker_rank(s.paths, s.query)
+    s.selected = if s.hits.len() == 0 {
+        0
+    } else if previous >= s.hits.len() {
+        s.hits.len() - 1
+    } else {
+        previous
+    }
+}
+
+priv fn PickerState.select_next(mut s: PickerState) {
+    if s.selected + 1 < s.hits.len() { s.selected += 1 }
+}
+
+priv fn PickerState.select_previous(mut s: PickerState) {
+    if s.selected > 0 { s.selected -= 1 }
+}
+
+priv fn PickerState.toggle_checked(mut s: PickerState) {
+    let .Some(id) = s.selected_id() else { return }
+    for i in 0..s.checked.len() {
+        if s.checked[i] == id {
+            let _ = s.checked.try_remove(i)
+            return
+        }
+    }
+    s.checked.push(id)
+}
+
+priv fn picker_owned_path(paths: Paths, id: u64) -> std.bytes.Bytes {
+    std.bytes.Bytes.from_vec(paths.get(id).to_vec())
+}
+
+priv fn PickerState.accept(mut s: PickerState) {
+    if s.checked.len() > 0 {
+        for id in s.checked {
+            s.accepted.push(picker_owned_path(s.paths, id))
+        }
+    } else if s.selected_id() is .Some(id) {
+        s.accepted.push(picker_owned_path(s.paths, id))
+    } else {
+        return
+    }
+    s.status = .Accepted
+}
+
+priv fn PickerState.cancel(mut s: PickerState) {
+    s.accepted.clear()
+    s.status = .Cancelled
+}
+
+priv fn picker_ctrl_code(code: u32, letter: u32) -> bool {
+    let lower = if code >= 'A' && code <= 'Z' { code + 32 } else { code }
+    lower == letter || code == letter - 96
+}
+
+priv fn picker_ctrl(key: tui.KeyEvent, letter: u32) -> bool {
+    (key.mods == terminal.MOD_CTRL && picker_ctrl_code(key.code, letter))
+        || (key.mods == 0 && key.code == letter - 96)
+}
+
+priv fn picker_plain(key: tui.KeyEvent) -> bool { key.mods == 0 }
+
+priv fn picker_text_scalar(code: u32) -> bool {
+    code >= 32 && code != 127 && code <= 0x10FFFF
+        && !(code >= 0x80 && code <= 0x9F)
+        && !(code >= 0xD800 && code <= 0xDFFF)
+        && !(code >= 0xE000 && code <= 0xF8FF)
+        && !terminal.is_term_hazard(code)
+}
+
+/// Applies one decoded key. Presses and repeats are handled; releases are ignored.
+pub fn PickerState.handle_key(mut s: PickerState, key: tui.KeyEvent) -> tui.Action {
+    if key.kind == terminal.KEY_RELEASE { return .None }
+    if !(s.status is PickerStatus.Running) { return .Quit }
+
+    if picker_plain(key) && key.code == terminal.KEY_ESCAPE || picker_ctrl(key, 'c') {
+        s.cancel()
+        return .Quit
+    }
+    if picker_plain(key) && key.code == terminal.KEY_ENTER {
+        s.accept()
+        return if s.status is PickerStatus.Accepted { .Quit } else { .Redraw }
+    }
+    if picker_plain(key) && key.code == terminal.KEY_TAB {
+        s.toggle_checked()
+        return .Redraw
+    }
+    if picker_plain(key) && (key.code == terminal.KEY_UP || key.code == terminal.KEY_DOWN) {
+        if key.code == terminal.KEY_UP { s.select_previous() } else { s.select_next() }
+        return .Redraw
+    }
+    if picker_ctrl(key, 'n') {
+        s.select_next()
+        return .Redraw
+    }
+    if picker_ctrl(key, 'p') {
+        s.select_previous()
+        return .Redraw
+    }
+    if picker_plain(key) && key.code == terminal.KEY_HOME {
+        s.selected = 0
+        return .Redraw
+    }
+    if picker_plain(key) && key.code == terminal.KEY_END {
+        s.selected = if s.hits.len() == 0 { 0 } else { s.hits.len() - 1 }
+        return .Redraw
+    }
+    if picker_plain(key) && key.code == terminal.KEY_BACKSPACE {
+        if s.query.len() > 0 {
+            let cut = std.text.char_start_before(s.query, s.query.len())
+            s.query = s.query[0..cut].clone()
+            s.rerank()
+        }
+        return .Redraw
+    }
+    if picker_ctrl(key, 'u') {
+        if s.query.len() > 0 {
+            s.query.clear()
+            s.rerank()
+        }
+        return .Redraw
+    }
+    if picker_plain(key) && key.code == terminal.KEY_F1 + 1 {
+        s.show_help = !s.show_help
+        return .Redraw
+    }
+    if (key.mods == 0 || key.mods == terminal.MOD_SHIFT) && key.code == '?' {
+        s.show_help = !s.show_help
+        return .Redraw
+    }
+    if picker_plain(key) && key.code == terminal.KEY_F1 + 2 {
+        s.show_preview = !s.show_preview
+        return .Redraw
+    }
+    if picker_plain(key) && key.code == 'p' {
+        s.show_preview = !s.show_preview
+        return .Redraw
+    }
+    let extra_mods = terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER | 16u8 | 32u8
+    if (key.mods & extra_mods) == 0 && picker_text_scalar(key.code) {
+        std.text.push_scalar(mut s.query, key.code)
+        s.rerank()
+        return .Redraw
+    }
+    .None
+}
+
+/// Applies a terminal event; non-key events leave the picker unchanged.
+pub fn PickerState.handle_event(mut s: PickerState, event: terminal.Event) -> tui.Action {
+    match event {
+        terminal.Event.Key { code, mods, kind, .. } => s.handle_key(tui.KeyEvent { code, mods, kind }),
+        _ => .None,
+    }
+}
+
+priv fn picker_display_path(raw: [u8]) -> str {
+    terminal.sanitize_visible(std.text.from_utf8_lossy(raw))
+}
+
+priv fn picker_result_capacity(s: PickerState, rows: u64) -> u64 {
+    let reserved = 3 + (if s.show_help { 6 } else { 0 }) + (if s.show_preview { 3 } else { 0 })
+    if rows > reserved { rows - reserved } else { 1 }
+}
+
+priv fn PickerState.render_help<Msg>(s: PickerState, mut v: tui.View<Msg>) {
+    let theme = v.theme()
+    v.col_keyed("help", width: .Fill, height: .fixed(6)) { v =>
+        v.text("Help", foreground: theme.title.foreground, bold: true)
+        v.text("Type to filter · Backspace deletes one scalar · Ctrl-U clears")
+        v.text("Up/Down or Ctrl-P/Ctrl-N move · Home/End jump")
+        v.text("Tab toggles multi-select · Enter accepts checked or selected paths")
+        v.text("Esc/Ctrl-C cancels without output")
+        v.text("F2/? toggles help · F3/p toggles preview")
+    }
+}
+
+priv fn PickerState.render_preview<Msg>(s: PickerState, mut v: tui.View<Msg>) {
+    let theme = v.theme()
+    v.col_keyed("preview", width: .Fill, height: .fixed(3)) { v =>
+        v.text("Preview", foreground: theme.title.foreground, bold: true)
+        if s.selected_id() is .Some(id) {
+            let text = if s.preview.text.len > 0 { s.preview.text.clone() } else { picker_display_path(s.paths.get(id)) }
+            v.text(text, width: .Fill, height: .Fill, wrap: true)
+        } else {
+            v.text("No selection", foreground: theme.faint.foreground)
+        }
+    }
+}
+
+/// Declares one picker frame. The runtime or `TestApp.draw` finishes the build.
+pub fn PickerState.view<Msg>(s: PickerState, mut v: tui.View<Msg>) {
+    let theme = v.theme()
+    let capacity = picker_result_capacity(s, v.height().to_u64())
+    let start = if s.selected() >= capacity { s.selected() + 1 - capacity } else { 0 }
+    let end = if start + capacity < s.hits.len() { start + capacity } else { s.hits.len() }
+
+    v.col_keyed("picker", width: .Fill, height: .Fill) { v =>
+        v.text_untrusted("Query: ${s.query()}", width: .Fill, height: .fixed(1), foreground: theme.accent.foreground)
+        v.text("${s.hits().len}/${s.paths.len()} matches · ${s.checked().len} checked", width: .Fill, height: .fixed(1), foreground: theme.quiet.foreground)
+        v.col_keyed("results", width: .Fill, height: .Fill, clip: true) { v =>
+            if s.hits().len == 0 {
+                v.text("No matches", foreground: theme.faint.foreground)
+            } else {
+                for i in start..end {
+                    let hit = s.hits[i]
+                    let marker = if i == s.selected { ">" } else { " " }
+                    let check = if s.is_checked(hit.index) { "[x]" } else { "[ ]" }
+                    let path = picker_display_path(s.paths.get(hit.index))
+                    let selected = i == s.selected
+                    v.text("$marker $check $path", width: .Fill, height: .fixed(1), background: if selected { theme.selected } else { tui.Color {} })
+                }
+            }
+        }
+        if s.show_help { s.render_help(mut v) }
+        if s.show_preview { s.render_preview(mut v) }
+        v.text("Tab select · Enter accept · F2/? help · F3/p preview", width: .Fill, height: .fixed(1), foreground: theme.faint.foreground)
+    }
+}

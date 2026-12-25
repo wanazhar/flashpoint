@@ -1,0 +1,37 @@
+/// Hosted terminal loop for the interactive path picker.
+namespace fpt
+
+/// Collect candidates once, run the picker, then print accepted raw paths after the
+/// terminal has closed. Empty accepted output means cancellation or no selection.
+pub fn run_picker(opts: Options, mut out: std.bytes.Bytes) -> u8
+    needs {
+        std.sys.Fs, std.sys.Env, std.os.Libc,
+        walk.DarwinBulkSys, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys,
+    }
+{
+    let state = PickerState.collect(opts.root, opts.walk, false)
+    state.show_preview = true
+    let config = tui.RunConfig { title: "fpt" }
+    let rt = tui.Runtime.new<u8>(100, 30, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    let inbox = std.sync.Channel.new<u8>(16)
+    defer std.sync.Channel.release(inbox)
+
+    let status = tui.run(
+        mut rt, mut state, config, wake, inbox,
+        { mut s, mut v =>
+            s.refresh_preview()
+            s.view(mut v)
+        },
+        { _, move _msg => .None },
+        { mut s, ev, _ => s.handle_event(ev) },
+    )
+    if status != 0 { return 2 }
+    if state.status() is PickerStatus.Cancelled { return 0 }
+    for path in state.accepted() {
+        out.push_bytes(path.view_of())
+        out.push_byte(if opts.null { 0u8 } else { '\n' })
+    }
+    0
+}
