@@ -8,6 +8,7 @@ import sys
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -79,6 +80,27 @@ def run(binary, base, rounds):
                 assert query(sock, b"item") == sorted(names)
                 if time.monotonic() - started > 5:
                     raise AssertionError("stalled client blocked the accept loop")
+            # A slow trickle must hit the total connection deadline, not reset forever.
+            with socket.socket(socket.AF_UNIX) as slow:
+                slow.settimeout(5)
+                slow.connect(str(sock))
+                def trickle():
+                    try:
+                        for b in (1000).to_bytes(8, "little") + b"x" * 40:
+                            slow.sendall(bytes([b]))
+                            time.sleep(0.3)
+                    except OSError:
+                        pass
+                sender = threading.Thread(target=trickle)
+                sender.start()
+                started = time.monotonic()
+                assert query(sock, b"item") == sorted(names)
+                if time.monotonic() - started > 4:
+                    raise AssertionError("slow client exceeded the connection deadline")
+                slow.shutdown(socket.SHUT_RDWR)
+                sender.join(timeout=5)
+                if sender.is_alive():
+                    raise AssertionError("slow client thread did not stop")
             with concurrent.futures.ThreadPoolExecutor(8) as pool:
                 for i in range(rounds):
                     added = root / "item-extra.rs"
