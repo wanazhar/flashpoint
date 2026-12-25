@@ -15,3 +15,4 @@ python3 bench/scale.py --blood blood/fpt --sizes 100 --rounds 1 --grep-root benc
 python3 bench/delta_test.py --blood blood/fpt
 python3 bench/regex_diff.py --blood blood/fpt --cases 64
 python3 bench/regex_limits.py --blood blood/fpt
+python3 bench/daemon_stress.py --blood blood/fpt --rounds 4
