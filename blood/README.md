@@ -58,8 +58,8 @@ fpt --completions SHELL    emit bash, zsh, fish, or PowerShell completions
   binary handling, multiple `-e` patterns, and no-match exit status.
 - Native persistence:
   - `--list` and default path search use a memory-mapped path index when fresh.
-  - A single changed directory can refresh its direct files. Ignore rules,
-    changes to child directories or multiple dirty directories trigger a full walk.
+  - Up to 32 changed directories can refresh direct files together. Ignore rules,
+    changes to directory topology or larger batches trigger a full walk.
     Creating a root `.git/info/exclude` also invalidates a previously fresh index.
     Grep stores file identities observed before scanning and skips result
     cache writes for incomplete reads.
