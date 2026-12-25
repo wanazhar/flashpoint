@@ -308,7 +308,7 @@ priv fn search_paths(opts: Options, query: str, mut out: std.bytes.Bytes) -> u8
 }
 
 priv fn execute(opts: Options, mut out: std.bytes.Bytes) -> u8
-    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys }
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys }
     fails { Fault, std.sys.IoError }
 {
     match opts.mode {

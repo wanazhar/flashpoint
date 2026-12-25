@@ -83,5 +83,16 @@ Lock {
       caps: [.Env, .Fs]
       allow_ffi: true
     }
+    LockedDep {
+      name: "watch"
+      url: "file:///home/ubuntu/work/blood"
+      version: "0.1.0"
+      commit: "be9958527fd4aa8bbf1f2cd09f5a55a002842aeb"
+      hash: "blake3:f5db3f4bf14c0a67e471692aa45387f9856a9a3cf2c0a6dea928220bcdabb4f2"
+      path: "pkg/watch"
+      deps: ["walk"]
+      caps: [.Clock, .Env, .Fs]
+      allow_ffi: true
+    }
   ]
 }
