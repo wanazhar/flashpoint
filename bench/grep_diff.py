@@ -19,6 +19,9 @@ CASES = [
     ["-Fi", "-e", "ALPHA|BETA", "-e", "a.b", "literals.txt"],
     ["-Fo", "-e", "alpha|beta", "-e", "a.b", "literals.txt"],
     ["-F", "-e", "missing", "-e", "", "literals.txt"],
+    ["-F", "-e", "missing", "-e", "", "long.txt"],
+    ["-Fw", "-e", "foo", "-e", "foobar", "literals.txt"],
+    ["-Fw", "-e", "foo", "-e", "foobar", "long.txt"],
     ["--no-ignore", "main"], ["main", "binary.dat"], ["main", "invalid.txt"],
     ["main", "sub/empty.txt"], ["zzz"],
     *[["-i", "-F", "needle", f".edge-{size}"] for size in SIZES],
@@ -97,7 +100,8 @@ def main():
             "ignored.log": b"main ignored\n",
             "binary.dat": b"main\x00more\n",
             "invalid.txt": b"main\xff\n",
-            "literals.txt": b"alpha|beta\na.b\naxb\nalpha\n\n",
+            "literals.txt": b"alpha|beta\na.b\naxb\nalpha\n\nfoobar\nfoo\nbar\n",
+            "long.txt": b"foobar foo\n" + b"padding alpha beta gamma\n" * 3,
         }
         # A final unterminated match across SIMD, stack-buffer and mmap cutoffs.
         for size in SIZES:

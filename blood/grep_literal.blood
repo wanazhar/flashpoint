@@ -72,17 +72,9 @@ priv fn emit_literal_multi_whole(o: GrepOpts, re: Regex, path: [u8], data: [u8],
     let last_line_start: u64 = u64.MAX
     let from: u64 = 0u64
     while from <= data.len {
-        let maybe = find_any_literal(data, re.literals.view_of(), from, re.ignore_case)
+        let maybe = find_any_literal(data, re.literals.view_of(), from, re.ignore_case, o.word)
         if maybe is .None { break }
         let .Some((pos, which)) = maybe else { break }
-        let lit: str = re.literals[which]
-        let end: u64 = pos + lit.len
-        let accept: bool = if o.word {
-            let left_ok: bool = pos == 0 || !is_word(data[pos - 1])
-            let right_ok: bool = end >= data.len || !is_word(data[end])
-            left_ok && right_ok
-        } else { true }
-        if !accept { from = pos + 1u64; continue }
         let ls: u64 = pos
         while ls > 0 && data[ls - 1] != '\n' { ls -= 1 }
         let nl: u64 = std.bytes.find_byte(data, pos, data.len, '\n')
