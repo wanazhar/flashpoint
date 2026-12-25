@@ -54,7 +54,7 @@ pub fn grep_cache_lookup(raw_args: [std.bytes.Bytes], root: std.bytes.Bytes) -> 
 {
     let path = grep_cache_path(raw_args, root)
     if path.len == 0 { return .None }
-    if load_index(root, false, index_cache_base()) is .None { return .None }
+    let .Some(paths) = load_index(root, false, index_cache_base()) else { return .None }
     let data: Vec<u8> = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return .None }
     let bytes: [u8] = data.view_of()
     if bytes.len < 8 + 1 + 8 + 8 || !std.bytes.eq(bytes[0..8], b"FPGREP01") { return .None }
@@ -67,11 +67,16 @@ pub fn grep_cache_lookup(raw_args: [std.bytes.Bytes], root: std.bytes.Bytes) -> 
     at += out_len
     let file_count: u64 = cache_read_u64(bytes, at) ?? return .None
     at += 8u64
-    for _ in 0..file_count {
+    // Another query can rebuild the shared index while this result survives.
+    // Compare the complete ordered candidate list, including non-matches.
+    if file_count != paths.len() { return .None }
+    for i in 0..file_count {
         let plen: u64 = cache_read_u64(bytes, at) ?? return .None
         at += 8u64
         if plen > bytes.len - at { return .None }
         let file_path: [u8] = bytes[at..at + plen]
+        let expected = join_search_path(root.view_of(), paths.get(i))
+        if !std.bytes.eq(file_path, expected.view_of()) { return .None }
         at += plen
         let len: u64 = cache_read_u64(bytes, at) ?? return .None
         at += 8u64

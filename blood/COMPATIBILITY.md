@@ -8,7 +8,7 @@
 | Path index | Memory-mapped snapshot with directory and ignore-file freshness stamps |
 | Content index | Trigram Bloom index, lazily built for literal search, validated per file |
 | Filter cache | Content/file-identity keyed; pre-read hit; `FPT_CACHE_MAX_BYTES` eviction |
-| Grep cache | Invocation-keyed; path-index plus per-file length, mtime, and inode validation |
+| Grep cache | Invocation-keyed; ordered path list checked against fresh index plus per-file length, mtime, and inode validation |
 | Content search | Literal search, classes, quantifiers, alternation, anchors, word boundaries, `\p{L}` / `\p{N}` properties, and common ripgrep flags |
 | Capture groups / PCRE | `$0` / `$1` replacement handling only; full PCRE2 capture semantics are not implemented |
 | JSON output | `begin`, `match`, `end`, and `summary` records compatible with tested fixtures |
