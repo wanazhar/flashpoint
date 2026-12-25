@@ -1,0 +1,14 @@
+{
+  "name": "fpt-flashpoint",
+  "displayName": "Flashpoint fpt",
+  "version": "0.1.0",
+  "publisher": "local",
+  "engines": { "vscode": "^1.80.0" },
+  "activationEvents": [],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      { "command": "fpt.search", "title": "fpt: Find File" }
+    ]
+  }
+}

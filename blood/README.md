@@ -11,7 +11,7 @@ blood check
 blood lint
 ```
 
-The package has no external Blood dependencies. Matcher, traversal, glob filtering, content search, terminal rendering, and the interactive loop are implemented locally in pure Blood under this directory. Release packaging and portable binary distributions are intentionally deferred.
+The package has no external Blood dependencies. Matcher, traversal, glob filtering, content search, content indexing, terminal rendering, and the interactive loop are implemented locally in pure Blood under this directory.
 
 ## Implemented
 
@@ -36,11 +36,12 @@ Also implemented:
 - Empty-query passthrough and source-dependent tie-breaking.
 - `-H`/`--hidden`, `-I`/`--no-ignore`, `-d`/`--max-depth`, `-t`/`--type` (`file`, `dir`, `symlink`, `executable`, `empty`), `-L`/`--follow` (loop-safe symlink following), `-e`/`--extension`, `-E`/`--exclude`, `-g`/`--glob`, `--iglob`/`--glob-case-insensitive`, `--and-glob`, and `--no-glob`.
 - Time-budgeted fuzzy content search (`--fuzzy-grep`) with multi-term, syntax-aware, normalization-aware scoring, raw `path:line:text` output, binary skipping, and index-backed file candidates.
-- Resident Unix-socket daemon (`--serve`) serving ranked paths from a validated snapshot index, refreshed on directory-timestamp validation with automatic client fallback.
-- Persistent path index with `--index`/`--refresh`, `--forget`, `--info`, `--no-index`, and `--index-local` (`FPT_INDEX_LOCAL`); automatically used by default-config search and the interactive picker when fresh.
+- Resident Unix-socket daemon (`--serve`) serving ranked paths from a validated snapshot index, with nonblocking listener polling that refreshes stale directory stamps and automatic client fallback.
+- Persistent memory-mapped path index with `--index`/`--refresh`, `--forget`, `--info`, `--no-index`, and `--index-local` (`FPT_INDEX_LOCAL`); automatically used by default-config search and the interactive picker when fresh.
+- Native trigram Bloom content index built by `--index`, pruned during literal `--grep` searches, and managed by `--info`/`--forget` along with the filter result cache.
 - `-0`/`--null`, `--json-lines`, `--no-cache`, `--help`, and `--version`.
 - Git status annotations from one raw-byte `git status --porcelain=v1 -z` subprocess per search (`M`, `S`, `MS`, `D`, `R`, `C`, `?`, `I`, `U`, `T`).
-- Interactive query editing, navigation, ranked results, stable multi-select IDs, help, asynchronous bounded file previews, and raw-byte accept/cancel output.
+- Interactive query editing, navigation, ranked results, stable multi-select IDs, help, asynchronous bounded file previews, background ranking, and raw-byte accept/cancel output.
 - Background ranking with newest-query coalescing, stale-result rejection, UI wakeups, and close-then-cancel worker shutdown.
 - Exit `0` on matches, `1` on no search matches, and `2` on usage or I/O errors. Broken output pipes exit successfully.
 
@@ -80,9 +81,9 @@ Large eligible inputs use a persistent raw-result cache in `$XDG_CACHE_HOME/fpt/
 
 Six accepted attempts landed: flat scanning, byte-search primitives, parallel chunks, content caching, file-identity caching, and pre-read cache hits. A separate no-sort isolation experiment showed that sorting was not the dominant remaining cost.
 
-## Deferred subsystems
+## Packaging and editors
 
-The memory-mapped path index, content index, and full editor integration have not been rewritten. Unsupported modes are rejected rather than advertised as working.
+Run `./release.sh` to build a release binary, tar the current host artifact, and write its SHA-256 checksum under `dist/`. Minimal Vim, Emacs, and VS Code integrations live under `integrations/`.
 
 ## Layout
 
@@ -94,7 +95,8 @@ The memory-mapped path index, content index, and full editor integration have no
 - `filter_cache.blood`: content- and file-identity-addressed warm caching.
 - `globs.blood`: upfront glob syntax validation.
 - `git_status.blood`: raw-byte porcelain status parsing and batch annotations.
-- `path_index.blood`: persistent path index with directory and ignore-file freshness stamps.
+- `path_index.blood`: memory-mapped persistent path index with directory and ignore-file freshness stamps.
+- `content_index.blood`: trigram Bloom content index with per-file freshness validation.
 - `daemon.blood`: resident Unix-socket query server and client fallback.
 - `walker.blood`: raw directory traversal and path filters.
 - `main.blood`: typed CLI, output, process exit behavior, and system layers.
@@ -103,4 +105,7 @@ The memory-mapped path index, content index, and full editor integration have no
 - `grid_picker.blood`: direct terminal-grid rendering without layout-settling churn.
 - `rank_worker.blood`: bounded background query ranking and wake-on-result.
 - `preview.blood`: bounded raw-path preview loading.
+- `preview_worker.blood`: background newest-path preview reader.
+- `release.sh`: host release packaging and checksum generation.
+- `integrations/`: Vim, Emacs, and VS Code wrappers.
 - `*_tests.blood`: unit and real-filesystem integration tests.
