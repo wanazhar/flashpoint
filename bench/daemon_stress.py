@@ -97,7 +97,10 @@ def run(binary, base, rounds):
                 assert query(sock, b"item") == sorted(names)
                 if time.monotonic() - started > 4:
                     raise AssertionError("slow client exceeded the connection deadline")
-                slow.shutdown(socket.SHUT_RDWR)
+                try:
+                    slow.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
                 sender.join(timeout=5)
                 if sender.is_alive():
                     raise AssertionError("slow client thread did not stop")
