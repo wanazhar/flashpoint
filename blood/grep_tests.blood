@@ -118,6 +118,16 @@ test "grep cache validation checks entries after a missing marker" {
         let both: Vec<u64> = [0u64, off1]
         assert !identities_match(payload.view_of(), both.view_of())
     }
+
+test "multiple regexp patterns parse independently" {
+    let grouped = GrepOpts {}
+    grouped.patterns.push("a)")
+    grouped.patterns.push("b")
+    assert find_matches(compile_patterns(grouped), b"b", false).len() == 1
+    let classes = GrepOpts {}
+    classes.patterns.push("[a")
+    classes.patterns.push("b]")
+    assert find_matches(compile_patterns(classes), b"|", false).len() == 0
 }
 
 test "ambiguous repetitions fail in bounded work" {
