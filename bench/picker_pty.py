@@ -88,6 +88,20 @@ class PickerSession:
         frame = self.wait_frame(query, hits, total, tokens, timeout, start)
         return (time.perf_counter_ns() - began) / 1e6, frame
 
+    def drain(self, timeout=0.5):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if select.select([self.master], [], [], 0.05)[0]:
+                try:
+                    chunk = os.read(self.master, 65536)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                self.buffer += chunk
+            else:
+                break
+
     def settle(self, query, hits, total, tokens=(), delay=0.05):
         end = time.monotonic() + delay
         while time.monotonic() < end:
@@ -123,7 +137,9 @@ def check_rapid_input_preview(blood):
             os.write(session.master, b"\r")
             if session.proc.wait(timeout=10) != 0:
                 raise RuntimeError(session.proc.returncode)
-            tail = session.buffer[session.buffer.rfind(b"\x1b[?1049l"):]
+            session.drain()
+            at = session.buffer.rfind(b"\x1b[?1049l")
+            tail = session.buffer[at:] if at >= 0 else session.buffer[-500:]
             if b"preview-3.rs" not in tail:
                 raise AssertionError(tail)
         finally:
@@ -185,15 +201,15 @@ def bench_picker_size(blood, tmp, size, rounds):
             ]
             for name, payload, query, hits, tokens, clear_first in steps:
                 if clear_first:
-                    session.send(b"\x15", b"", min(512, size), timeout=60)
+                    session.send(b"\x15", b"", min(512, size), size, timeout=60)
                 elapsed, _ = session.send(payload, query, hits, size, tokens, timeout=60)
                 if record:
                     samples[name].append(elapsed)
-            session.send(b"\x15", b"", min(512, size), timeout=60)
+            session.send(b"\x15", b"", min(512, size), size, timeout=60)
         cycle(False)
         for _ in range(rounds):
             cycle(True)
-        session.send(b"\x1b", b"", min(512, size), timeout=1)
+        os.write(session.master, b"\x1b")
     finally:
         session.close()
     return summarize(samples)
