@@ -17,6 +17,7 @@ pub struct RawOptions {
     pub no_ignore: bool = false,
     pub max_depth: Option<u64> = .None,
     pub tool: ToolIgnore = .FdIgnore,
+    pub ignore_root: Option<std.bytes.Bytes> = .None,
 }
 
 pub fn RawOptions.new(roots: Vec<std.bytes.Bytes>) -> RawOptions {
@@ -310,13 +311,60 @@ priv fn load_rules(dir: str, base: [u8], seed: Vec<IgnoreRule>) -> Vec<IgnoreRul
     rules
 }
 
-priv fn walk_root(root: std.bytes.Bytes, hidden: bool, no_ignore: bool, max_depth: Option<u64>, mut out: Vec<RawEntry>) needs { std.sys.Fs, std.os.Libc } {
-    let root_str: str = std.text.from_utf8_lossy(root.view_of())
-    let initial_rules: Vec<IgnoreRule> = if no_ignore { Vec.with_capacity(0) } else {
-        let excluded = load_rule_file(std.path.join(root_str, ".git/info/exclude"), b"", [])
-        load_rules(root_str, b"", excluded)
+priv fn relative_under(base: [u8], target: [u8]) -> Option<std.bytes.Bytes> {
+    if std.bytes.eq(base, target) { return .Some(std.bytes.Bytes.new()) }
+    let prefix: std.bytes.Bytes = join_bytes(base, b"")
+    if target.len > prefix.len() && std.bytes.eq(target[0..prefix.len()], prefix.view_of()) {
+        return .Some(std.bytes.Bytes.from_vec(target[prefix.len()..target.len()].to_vec()))
     }
-    scan_dir(root, std.bytes.Bytes.new(), 0u64, hidden, no_ignore, max_depth, initial_rules, mut out)
+    .None
+}
+
+priv fn ancestor_rules(base: [u8], rel: [u8]) -> Vec<IgnoreRule> needs { std.sys.Fs } {
+    let base_str: str = std.text.from_utf8_lossy(base)
+    let rules: Vec<IgnoreRule> = load_rule_file(std.path.join(base_str, ".git/info/exclude"), b"", [])
+    // The target directory's own ignore files are loaded by scan_dir.
+    if rel.len == 0u64 { return rules }
+    let inherited: Vec<IgnoreRule> = load_rules(base_str, b"", rules)
+    let mut_rules: Vec<IgnoreRule> = inherited
+    let i: u64 = 0u64
+    while i < rel.len {
+        if rel[i] == '/' {
+            let part: [u8] = rel[0..i]
+            let abs_dir: std.bytes.Bytes = join_bytes(base, part)
+            mut_rules = load_rules(std.text.from_utf8_lossy(abs_dir.view_of()), part, mut_rules)
+        }
+        i += 1u64
+    }
+    mut_rules
+}
+
+priv fn root_rules(root_str: str) -> Vec<IgnoreRule> needs { std.sys.Fs } {
+    // scan_dir loads the root's own .gitignore and .ignore files.
+    load_rule_file(std.path.join(root_str, ".git/info/exclude"), b"", [])
+}
+
+priv fn walk_root(root: std.bytes.Bytes, ignore_root: Option<std.bytes.Bytes>, hidden: bool, no_ignore: bool, max_depth: Option<u64>, mut out: Vec<RawEntry>) needs { std.sys.Fs, std.os.Libc } {
+    let root_str: str = std.text.from_utf8_lossy(root.view_of())
+    let mut_rel: std.bytes.Bytes = std.bytes.Bytes.new()
+    let mut_base: std.bytes.Bytes = std.bytes.Bytes.new()
+    let has_ancestor: bool = false
+    match ignore_root {
+        .Some(base) => {
+            if relative_under(base.view_of(), root.view_of()) is .Some(value) {
+                mut_rel = value
+                mut_base = base.clone()
+                has_ancestor = true
+            }
+        },
+        .None => {},
+    }
+    let initial_rules: Vec<IgnoreRule> = if no_ignore { Vec.with_capacity(0) } else if has_ancestor {
+        ancestor_rules(mut_base.view_of(), mut_rel.view_of())
+    } else {
+        root_rules(root_str)
+    }
+    scan_dir(root, mut_rel.clone(), 0u64, hidden, no_ignore, max_depth, initial_rules, mut out)
 }
 
 priv fn scan_dir(abs: std.bytes.Bytes, rel: std.bytes.Bytes, depth: u64, hidden: bool, no_ignore: bool, max_depth: Option<u64>, rules: Vec<IgnoreRule>, mut out: Vec<RawEntry>) needs { std.sys.Fs, std.os.Libc } {
@@ -355,8 +403,16 @@ priv fn scan_dir(abs: std.bytes.Bytes, rel: std.bytes.Bytes, depth: u64, hidden:
 
 pub fn RawWalk.new(opts: RawOptions) -> RawWalk needs { std.sys.Fs, std.os.Libc } {
     let out: Vec<RawEntry> = []
+    let ignore_root: Option<std.bytes.Bytes> = match opts.ignore_root {
+        .Some(base) => .Some(base.clone()),
+        .None => .None,
+    }
     for root in opts.roots {
-        walk_root(root, opts.hidden, opts.no_ignore, opts.max_depth, mut out)
+        let inherited: Option<std.bytes.Bytes> = match ignore_root {
+            .Some(base) => .Some(base.clone()),
+            .None => .None,
+        }
+        walk_root(root, inherited, opts.hidden, opts.no_ignore, opts.max_depth, mut out)
     }
     RawWalk { entries: out, cursor: 0, done: false }
 }

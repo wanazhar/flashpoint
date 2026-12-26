@@ -82,10 +82,13 @@ test "path index invalidates when an ignore file changes" {
         std.sys.Fs.write(std.path.join(root, "skip.log"), b"x")?
         let cache: str = cache_tmp.path()
         let raw: std.bytes.Bytes = index_raw(root)
+        let ignore_path = std.path.join(root, ".ignore")
         let built = build_index(raw, false, cache)
         assert built.len() == 1
         assert load_index(raw, false, cache) is .Some(_)
-        std.sys.Fs.write(std.path.join(root, ".ignore"), b"*.rs\n")?
+        let before = std.sys.Fs.stat_os(std.path.OsPath.from_str(ignore_path))?
+        std.sys.Fs.write(ignore_path, b"*.rs\n\n")?
+        std.sys.Fs.set_times(ignore_path, std.sys.FileTime.Omit, std.sys.FileTime.At { value: before.modified })?
         assert load_index(raw, false, cache) is .None
     }
 }
@@ -114,6 +117,36 @@ test "shallow refresh preserves depth-first order for root and nested edits" {
                 assert refresh_index(root, prefixed, cache.path()).len() == 1
             }
         }
+    }
+}
+
+test "shallow refresh applies inherited ignore rules from stamped files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("fpt-ignore-patch")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let cache = std.r#test.TempDir.with_prefix("fpt-ignore-patch-cache")?
+        defer std.r#test.TempDir.close_quiet(move cache)
+        let root = index_raw(tmp.path())
+        std.sys.Fs.make_dir_all(std.path.join(tmp.path(), "sub"))?
+        std.sys.Fs.write(std.path.join(tmp.path(), ".gitignore"), b"*.log\nsub/deep.txt\n")?
+        std.sys.Fs.write(std.path.join(tmp.path(), "sub/.gitignore"), b"skip.txt\n")?
+        std.sys.Fs.make_dir_all(std.path.join(tmp.path(), ".git/info"))?
+        std.sys.Fs.write(std.path.join(tmp.path(), ".git/info/exclude"), b"secret.txt\n")?
+        std.sys.Fs.write(std.path.join(tmp.path(), "keep.rs"), b"x")?
+        std.sys.Fs.write(std.path.join(tmp.path(), "sub/keep.txt"), b"x")?
+        let _ = build_index(root, false, cache.path())
+        for name in ["new.rs", "ignored.log", "secret.txt", "sub/new.txt", "sub/a.log", "sub/deep.txt", "sub/skip.txt", "sub/secret.txt"] {
+            std.sys.Fs.write(std.path.join(tmp.path(), name), b"x")?
+        }
+        let key = index_path(root, false, cache.path())
+        let .Some(got) = patch_directory(root, false, key) else { assert false; return }
+        let expected = collect(root, WalkConfig.new(), false)
+        assert got.len() == expected.len()
+        for i in 0..got.len() { assert std.bytes.eq(got.get(i), expected.get(i)) }
+        assert load_index(root, false, cache.path()) is .Some(_)
+        // Editing a stamped ignore file still requires the full walker.
+        std.sys.Fs.write(std.path.join(tmp.path(), "sub/.gitignore"), b"other.txt\n")?
+        assert patch_directory(root, false, key) is .None
     }
 }
 
