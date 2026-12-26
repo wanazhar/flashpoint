@@ -118,6 +118,7 @@ test "grep cache validation checks entries after a missing marker" {
         let both: Vec<u64> = [0u64, off1]
         assert !identities_match(payload.view_of(), both.view_of())
     }
+}
 
 test "multiple regexp patterns parse independently" {
     let grouped = GrepOpts {}
