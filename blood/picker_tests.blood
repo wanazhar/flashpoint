@@ -350,3 +350,15 @@ test "status cycling keeps filters and text while clearing resets everything" {
     for _ in 0..4 { let _ = picker.handle_key(picker_key(terminal.KEY_BACKSPACE)) }
     assert !picker_filtered(picker_query_tokens(picker.query()))
 }
+
+test "picker repaint clears rows hidden by a shorter result" {
+    let picker = PickerState.new(move picker_paths(["x", "obsolete-row"]))
+    let app: tui.TestApp = tui.TestApp.new(64, 20)
+    picker_paint_grid(mut app.rt.grid, mut picker)
+    assert app.contains("obsolete-row")
+    let _ = picker.handle_key(picker_key('x'))
+    picker_finish_rank(mut picker)
+    picker_paint_grid(mut app.rt.grid, mut picker)
+    assert app.contains("1/2 matches")
+    assert !app.contains("obsolete-row")
+}

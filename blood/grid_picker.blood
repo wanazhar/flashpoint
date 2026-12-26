@@ -15,6 +15,7 @@ pub fn picker_paint_grid(mut g: terminal.Grid, mut s: PickerState) {
     let width: u64 = g.cols
     let rows: u64 = g.rows
     if width == 0 || rows == 0 { return }
+    terminal.clear(mut g)
     s.view_rows = rows
     let plain = terminal.Style { fg: terminal.Color.Default, bg: terminal.Color.Default, attr: terminal.ATTR_NONE }
     let quiet = terminal.Style { fg: terminal.Color.Default, bg: terminal.Color.Default, attr: terminal.ATTR_DIM }
