@@ -1,12 +1,12 @@
 /// Persistent content trigram Bloom index for fast literal pruning.
 namespace fpt
 
-priv const CONTENT_INDEX_MAGIC: str = "FPTCTX07"
+priv const CONTENT_INDEX_MAGIC: str = "FPTCTX08"
 priv const BLOOM_WORDS: u64 = 128
 priv const BLOOM_BYTES: u64 = 1024
-priv const RECORD_OVERHEAD: u64 = 1056
-priv const MIN_RECORD_OVERHEAD: u64 = 104
-priv const MAX_RECORD_OVERHEAD: u64 = 1064
+priv const RECORD_OVERHEAD: u64 = 1064
+priv const MIN_RECORD_OVERHEAD: u64 = 112
+priv const MAX_RECORD_OVERHEAD: u64 = 1072
 
 priv fn bloom_words_for_len(len: u64) -> u64 {
     let mut_w: u64 = 8u64
@@ -25,16 +25,16 @@ priv fn bloom_mask_shift(words: u64) -> (u64, u64) {
 
 pub fn content_record_size_prefix(record: [u8]) -> u64 {
     let plen: u64 = load_u64(record, 0u64) ?? return 0u64
-    if plen > record.len || 8u64 + plen + 32u64 > record.len { return 0u64 }
-    let words: u64 = load_u64(record, 8u64 + plen + 24u64) ?? return 0u64
+    if plen > record.len || 8u64 + plen + 40u64 > record.len { return 0u64 }
+    let words: u64 = load_u64(record, 8u64 + plen + 32u64) ?? return 0u64
     if words < 8u64 || words > 128u64 || (words & (words - 1u64)) != 0u64 { return 0u64 }
-    8u64 + plen + 24u64 + 8u64 + words * 8u64
+    8u64 + plen + 40u64 + words * 8u64
 }
 
 pub fn content_record_size(record: [u8]) -> u64 {
     let plen: u64 = load_u64(record, 0u64) ?? return 0u64
-    if plen > record.len || 8u64 + plen + 32u64 > record.len { return 0u64 }
-    let words: u64 = load_u64(record, 8u64 + plen + 24u64) ?? return 0u64
+    if plen > record.len || 8u64 + plen + 40u64 > record.len { return 0u64 }
+    let words: u64 = load_u64(record, 8u64 + plen + 32u64) ?? return 0u64
     if words < 8u64 || words > 128u64 || (words & (words - 1u64)) != 0u64 { return 0u64 }
     let size: u64 = content_record_size_prefix(record)
     if size != record.len { return 0u64 }
@@ -177,6 +177,7 @@ priv fn append_content_record(mut out: std.bytes.Bytes, path: [u8], st: std.sys.
     out.push_u64_le(st.len)
     out.push_u64_le(st.modified.ns.to_u64())
     out.push_u64_le(st.inode)
+    out.push_u64_le(st.changed.ns.to_u64())
     out.push_u64_le(words)
     for w in 0..words { out.push_u64_le(bloom[w]) }
 }
@@ -205,7 +206,7 @@ priv fn read_content_snapshot(root: std.bytes.Bytes) -> Option<ContentIndex> nee
     let data: Vec<u8> = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return .None }
     let raw: std.bytes.Bytes = std.bytes.Bytes.from_vec(data)
     let bytes: [u8] = raw.view_of()
-    if bytes.len < 24 || !std.bytes.eq(bytes[0..8], b"FPTCTX07") { return .None }
+    if bytes.len < 24 || !std.bytes.eq(bytes[0..8], b"FPTCTX08") { return .None }
     let root_mtime: u64 = load_u64(bytes, 8u64) ?? return .None
     let count: u64 = load_u64(bytes, 16u64) ?? return .None
     if count > (bytes.len - 24u64) / MIN_RECORD_OVERHEAD { return .None }
@@ -216,10 +217,10 @@ priv fn read_content_snapshot(root: std.bytes.Bytes) -> Option<ContentIndex> nee
         if pos + 8u64 > bytes.len() { return .None }
         offsets.push(pos)
         let plen: u64 = load_u64(bytes, pos) ?? return .None
-        if plen > bytes.len - pos || 8u64 + plen + 32u64 > bytes.len - pos { return .None }
-        let words: u64 = load_u64(bytes, pos + 8u64 + plen + 24u64) ?? return .None
+        if plen > bytes.len - pos || 8u64 + plen + 40u64 > bytes.len - pos { return .None }
+        let words: u64 = load_u64(bytes, pos + 8u64 + plen + 32u64) ?? return .None
         if words < 8u64 || words > 128u64 || (words & (words - 1u64)) != 0u64 { return .None }
-        let step: u64 = 8u64 + plen + 32u64 + words * 8u64
+        let step: u64 = 8u64 + plen + 40u64 + words * 8u64
         if pos + step > bytes.len() { return .None }
         pos += step
     }
@@ -271,8 +272,16 @@ pub fn ContentIndex.entry_inode(c: ContentIndex, i: u64) -> u64 {
     load_u64(raw, off + 24u64 + plen) ?? 0u64
 }
 
-pub fn ContentIndex.entry_fresh(c: ContentIndex, i: u64, len: u64, mtime: u64, inode: u64) -> bool {
+pub fn ContentIndex.entry_ctime(c: ContentIndex, i: u64) -> u64 {
+    let off = c.offsets[i]
+    let raw = c.raw.view_of()
+    let plen = load_u64(raw, off) ?? 0u64
+    load_u64(raw, off + 32u64 + plen) ?? 0u64
+}
+
+pub fn ContentIndex.entry_fresh(c: ContentIndex, i: u64, len: u64, mtime: u64, inode: u64, ctime: u64) -> bool {
     c.entry_len(i) == len && c.entry_mtime(i) == mtime && c.entry_inode(i) == inode
+        && c.entry_ctime(i) == ctime
 }
 
 @overflow(wrap)
@@ -280,9 +289,9 @@ pub fn ContentIndex.entry_may_contain_literal(c: ContentIndex, i: u64, pattern: 
     let off: u64 = c.offsets[i]
     let raw: [u8] = c.raw.view_of()
     let plen: u64 = load_u64(raw, off) ?? return false
-    let words: u64 = load_u64(raw, off + 8u64 + plen + 24u64) ?? return false
+    let words: u64 = load_u64(raw, off + 8u64 + plen + 32u64) ?? return false
     if words < 8u64 || words > 128u64 || (words & (words - 1u64)) != 0u64 { return false }
-    let bloom_off: u64 = off + 8u64 + plen + 32u64
+    let bloom_off: u64 = off + 8u64 + plen + 40u64
     if pattern.len < 3 { return true }
     let (mask, shift) = bloom_mask_shift(words)
     for i in 0..(pattern.len - 2) {
@@ -318,7 +327,7 @@ pub fn content_index_stats(root: std.bytes.Bytes) -> (u64, u64) needs { std.sys.
     let path = content_index_path(root)
     if path.len == 0 { return (0u64, 0u64) }
     let st = std.sys.Fs.stat_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return (0u64, 0u64) }
-    let count: u64 = match load_content_index(root) {
+    let count: u64 = match read_content_snapshot(root) {
         .Some(index) => index.entries_len(),
         .None => 0u64,
     }

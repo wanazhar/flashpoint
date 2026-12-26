@@ -70,7 +70,10 @@ pub fn filter_cache_read(query: str, null: bool, stamp: Option<FilterFileStamp>,
     let path = filter_cache_path(b"", query, null, stamp, cache_root)
     let cached: Result<Vec<u8>, std.sys.IoError> = try { .Ok(std.sys.Fs.read(path)?) } catch { e => .Err(e) }
     match cached {
-        .Ok(bytes) => .Some(std.bytes.Bytes.from_vec(move bytes)),
+        .Ok(bytes) => {
+            cache_touch(path)
+            .Some(std.bytes.Bytes.from_vec(move bytes))
+        },
         .Err(_) => .None,
     }
 }
@@ -84,7 +87,10 @@ pub fn filter_flat_cached_with_stamp(input: [u8], query: str, null: bool, stamp:
     let path = filter_cache_path(input, query, null, stamp, cache_root)
     let cached: Result<Vec<u8>, std.sys.IoError> = try { .Ok(std.sys.Fs.read(path)?) } catch { e => .Err(e) }
     match cached {
-        .Ok(bytes) => return .Some(std.bytes.Bytes.from_vec(move bytes)),
+        .Ok(bytes) => {
+            cache_touch(path)
+            return .Some(std.bytes.Bytes.from_vec(move bytes))
+        },
         .Err(_) => {},
     }
     let .Some(out) = filter_flat_parallel(input, query, null) else { return .None }
@@ -97,6 +103,14 @@ pub fn filter_flat_cached_with_stamp(input: [u8], query: str, null: bool, stamp:
 /// Stream-backed entry point. With no file stamp it hashes the complete input.
 priv fn filter_flat_cached(input: [u8], query: str, null: bool, cache_root: str) -> Option<std.bytes.Bytes> needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } {
     filter_flat_cached_with_stamp(input, query, null, .None, cache_root)
+}
+
+priv fn cache_touch(path: str) needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.set_times(path, std.sys.FileTime.Omit, std.sys.FileTime.Now)?
+    } catch {
+        std.sys.IoError { .. } => (),
+    }
 }
 
 /// Base directory for flat-filter result caches, independent of `--no-cache`.

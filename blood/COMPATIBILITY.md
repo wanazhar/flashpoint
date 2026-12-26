@@ -6,9 +6,9 @@
 | Raw POSIX path bytes | Supported end to end; native directory cursors preserve non-UTF-8 names where the filesystem permits them |
 | Hidden / ignore files | Local `.gitignore`, `.ignore`, and `.git/info/exclude`; anchored paths, negation, directory-only rules, leading `**/`, trailing `/**`, and `a/**/b` forms |
 | Path index | Memory-mapped FPTIDX02 snapshot whose directory and ignore-file stamps validate kind, device, inode, length, mtime, and ctime; shallow refresh for file changes across up to 32 directories; checks newly created root `.git/info/exclude` |
-| Content index | Trigram Bloom index, lazily built for literal search, validated per file by length, mtime and inode. FPTCTX07 replaces older records lazily and reuses unchanged Bloom filters. A bounded optional `.delta` stores edits and is removed by `--forget` |
-| Filter cache | Content/file-identity keyed; pre-read hit; `FPT_CACHE_MAX_BYTES` eviction with a 64 MiB default per result-cache directory |
-| Grep cache | Invocation-keyed; ordered path list checked against fresh index plus per-file length, mtime, and inode validation. Only complete scans are cached using pre-read identities. `FPT_CACHE_MAX_BYTES` eviction with a 64 MiB default per result-cache directory |
+| Content index | Trigram Bloom index, lazily built for literal search, validated per file by length, mtime, inode, and ctime. FPTCTX08 replaces older records lazily and reuses unchanged Bloom filters. A bounded optional `.delta` stores edits and is removed by `--forget` |
+| Filter cache | Content/file-identity keyed; pre-read hit touches mtime; `FPT_CACHE_MAX_BYTES` eviction with a 64 MiB default per result-cache directory |
+| Grep cache | Invocation-keyed; ordered path list checked against fresh index plus per-file device, inode, length, mtime, and ctime validation. Complete scans use pre-read identities; unreadable paths use validated unavailable markers. Hits touch mtime. `FPT_CACHE_MAX_BYTES` eviction with a 64 MiB default per result-cache directory |
 | Content search | Literal search and a byte-oriented regex subset; see below |
 | Capture groups / PCRE | Numbered and named groups, `$N` / `$name` replacements, numeric and named backreferences, and lookahead/lookbehind assertions are supported |
 | JSON output | `begin`, `match`, `end`, and `summary` records compatible with tested fixtures |

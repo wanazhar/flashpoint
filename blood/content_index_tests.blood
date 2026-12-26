@@ -63,12 +63,16 @@ test "content index builds validates and finds entries" {
         b_any.push_str(tmp.path())
         b_any.push_str("/a.txt")
         let .Some(ei) = index.find_index(b_any.view_of()) else { assert false; return }
-        assert index.entry_fresh(ei, 17u64, index.entry_mtime(ei), index.entry_inode(ei))
-        assert !index.entry_fresh(ei, 17u64, index.entry_mtime(ei), index.entry_inode(ei) ^ 1u64)
+        assert index.entry_fresh(ei, 17u64, index.entry_mtime(ei), index.entry_inode(ei), index.entry_ctime(ei))
+        assert !index.entry_fresh(ei, 17u64, index.entry_mtime(ei), index.entry_inode(ei) ^ 1u64, index.entry_ctime(ei))
+        assert !index.entry_fresh(ei, 17u64, index.entry_mtime(ei), index.entry_inode(ei), index.entry_ctime(ei) ^ 1u64)
         assert index.entry_may_contain_literal(ei, "main")
         assert !index.entry_may_contain_literal(ei, "zzzz")
         let info = content_index_stats(root)
         assert info.0 == 2u64
+        std.sys.Fs.set_times(tmp.path(), std.sys.FileTime.Omit, std.sys.FileTime.At { value: std.time.Timestamp { ns: 1_000_000_000_000_000_000i64 } })?
+        assert load_content_index(root) is .None
+        assert content_index_stats(root).0 == 2u64
         assert content_index_forget(root)
     }
 }
