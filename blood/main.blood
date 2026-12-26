@@ -332,7 +332,7 @@ priv fn apply_status_filter(opts: Options, paths: Paths, hits: [Ranked], statuse
 }
 
 priv fn search_paths(opts: Options, query: str, mut out: std.bytes.Bytes) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, std.sys.Clock }
 {
     if can_use_path_cache(opts) && opts.status_filter.len == 0 {
         if daemon_query(opts.root, query, daemon_cache_base()) is .Some(remote) {
