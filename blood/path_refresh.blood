@@ -32,8 +32,8 @@ priv fn patch_directory(root: std.bytes.Bytes, prefixed: bool, cache_path: str) 
         }
         // Topology changes need the full walker.
         if stamp.kind != STAMP_DIR || !(st.kind is std.sys.FileKind.Dir) { return .None }
-        if st.dev != stamp.dev || st.inode != stamp.inode || st.len != stamp.len { return .None }
-        if st.modified.ns.to_u64() != stamp.mtime || st.changed.ns.to_u64() != stamp.ctime {
+        if st.dev != stamp.dev || st.inode != stamp.inode { return .None }
+        if st.len != stamp.len || st.modified.ns.to_u64() != stamp.mtime || st.changed.ns.to_u64() != stamp.ctime {
             dirty.push(stamp.path.clone())
         }
         add_stamp(mut stamps, STAMP_DIR, stamp.path.view_of(), st)
